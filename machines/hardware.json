@@ -964,6 +964,9 @@
             }
           ]
         },
+        "avo": {
+          "@title": "VT100 Terminal with AVO"
+        },
         "dual": {
           "@title": "Dual VT100 Terminals",
           "@redirect_from": "/devices/pc8080/machine/vt100/"
@@ -971,6 +974,9 @@
         "5170": {
           "@title": "VT100 connected to IBM PC AT",
           "@redirect_from": "/devices/pcx86/machine/5170/ega/2048kb/rev3/vt100/"
+        },
+        "sdf": {
+          "@title": "VT100 connected to SDF.ORG"
         }
       }
     }
@@ -1051,10 +1057,18 @@
   },
   "palm": {
     "@title": "Palm",
-    "@hidden": true,
     "@instances": {
       "pilot": {
         "@title": "Palm Pilot"
+      },
+      "iii": {
+        "@title": "Palm III"
+      },
+      "iiic": {
+        "@title": "Palm IIIc"
+      },
+      "tungsten": {
+        "@title": "Palm Tungsten E"
       }
     }
   },

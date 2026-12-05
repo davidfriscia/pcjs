@@ -49,16 +49,30 @@ export default class VT100Serial extends Device {
         /*
          * No connection until initConnection() is called.
          */
-        this.sDataReceived = "";
-        this.connection = this.sendData = this.updateStatus = null;
+        this.abReceived = [];
+        this.iReceived = 0;
+        this.connection = this.sendData = this.updateStatus = this.sendBreak = null;
+
+        /*
+         * fAutoXOFF enables auto-XOFF/XON processing: when the VT100 firmware transmits XOFF (because its
+         * internal input buffer is nearly full), receiveByte() stops clocking queued data into the UART until
+         * the firmware transmits XON.  Without this, XOFF would have to make a round trip to the connected
+         * host (eg, through a network connection), and by the time the host stopped sending, the firmware's
+         * buffer would have overflowed, resulting in lost characters and "checkerboard" error characters.
+         * XOFF and XON are still passed along to the host as well (see transmitByte()).  See onReset() for fAutoStop.
+         */
+        this.fAutoXOFF = true;
 
         /*
          * Export all functions required by initConnection().
          */
         this['exports'] = {
             'connect': this.initConnection,
+            'focus': this.setFocus,
             'receiveData': this.receiveData,
-            'receiveStatus': this.receiveStatus
+            'receiveStatus': this.receiveStatus,
+            'receiveBreak': this.receiveBreak,
+            'getReceiveCount': this.getReceiveCount
         };
         this.onReset();
     }
@@ -105,6 +119,7 @@ export default class VT100Serial extends Device {
                             if (this.sendData) {
                                 this.fNullModem = fNullModem;
                                 this.updateStatus = exports['receiveStatus'];
+                                this.sendBreak = exports['receiveBreak'] || null;
                                 this.printf("Connected %s.%s to %s\n", this.idMachine, sSourceID, sTargetID);
                                 return;
                             }
@@ -114,6 +129,23 @@ export default class VT100Serial extends Device {
                 this.printf("Unable to establish connection: %s\n", sConnection);
             }
         }
+    }
+
+    /**
+     * setFocus(fScroll)
+     *
+     * Called by a connected machine with no display of its own (eg, a PC with no video), so that the terminal
+     * receives keyboard input by default; if this machine isn't ready yet, it gets focus once it is.
+     *
+     * @this {VT100Serial}
+     * @param {boolean} [fScroll]
+     */
+    setFocus(fScroll)
+    {
+        this.machine.whenReady(() => {
+            let input = /** @type {Input} */ (this.findDeviceByClass("Input", false));
+            if (input) input.setFocus(!!fScroll);
+        });
     }
 
     /**
@@ -193,6 +225,7 @@ export default class VT100Serial extends Device {
     onReset()
     {
         this.fReady = false;
+        this.fAutoStop = false;
         this.bDataIn = 0;
         this.bDataOut = 0;
         this.bStatus = VT100Serial.UART8251.STATUS.INIT;
@@ -235,6 +268,21 @@ export default class VT100Serial extends Device {
     }
 
     /**
+     * getReceiveCount()
+     *
+     * Returns the number of bytes queued by receiveData() but not yet clocked into the UART, so that a connected
+     * machine can avoid getting ahead of us; zero if we're not running, since the queue won't drain and a connected
+     * machine shouldn't have to wait for us.
+     *
+     * @this {VT100Serial}
+     * @returns {number}
+     */
+    getReceiveCount()
+    {
+        return this.time.isRunning()? this.abReceived.length - this.iReceived : 0;
+    }
+
+    /**
      * receiveByte(b)
      *
      * @this {VT100Serial}
@@ -261,31 +309,64 @@ export default class VT100Serial extends Device {
      * Helper for clocking received data at the expected RECV_RATE.
      *
      * When we're cramming test data down the terminal's throat, that data will typically be in the form
-     * of a string.  When we're called by another component, data will typically be a number (ie, byte).  If no
-     * data is specified at all, then all we do is "clock" any remaining data into the receiver.
+     * of a string, which replaces any data not yet received.  When we're called by another component, data
+     * will typically be a number (ie, byte).  If no data is specified at all, then all we do is "clock" any
+     * remaining data into the receiver.
+     *
+     * Pending bytes are queued in abReceived, starting at index iReceived (so that removing a byte doesn't
+     * require copying the rest of the queue).  The queue is limited to RECV_MAX bytes, because a connected
+     * machine may keep sending while we're unable to run (eg, while the browser has paused our animation
+     * frames); any byte that would exceed the limit is dropped, as if the UART had been overrun.
      *
      * @this {VT100Serial}
      * @param {number|string|undefined} [data]
-     * @returns {boolean} true if received, false if not
+     * @returns {boolean} true if received (or queued), false if dropped
      */
     receiveData(data)
     {
         if (data != null) {
             if (typeof data != "number") {
-                this.sDataReceived = data;
+                this.abReceived = [];
+                this.iReceived = 0;
+                for (let i = 0; i < data.length; i++) {
+                    this.abReceived.push(data.charCodeAt(i));
+                }
+            } else if (this.abReceived.length - this.iReceived < VT100Serial.RECV_MAX) {
+                this.abReceived.push(data);
             } else {
-                this.sDataReceived += String.fromCharCode(data);
+                this.printf(MESSAGE.SERIAL, "receiveData(%#04x): overrun\n", data);
+                return false;
             }
         }
-        if (this.sDataReceived) {
-            if (this.receiveByte(this.sDataReceived.charCodeAt(0))) {
-                this.sDataReceived = this.sDataReceived.substr(1);
+        if (this.iReceived < this.abReceived.length) {
+            if (this.receiveByte(this.abReceived[this.iReceived])) {
+                if (++this.iReceived == this.abReceived.length) {
+                    this.abReceived = [];
+                    this.iReceived = 0;
+                } else if (this.iReceived >= VT100Serial.RECV_MAX) {
+                    this.abReceived.splice(0, this.iReceived);
+                    this.iReceived = 0;
+                }
             }
-            if (this.sDataReceived) {
+            if (this.iReceived < this.abReceived.length) {
                 this.time.setTimer(this.timerReceiveNext, this.getBaudTimeout(VT100Serial.UART8251.BAUDRATES.RECV_RATE));
             }
         }
-        return true;                // for now, return true regardless, since we're buffering everything anyway
+        return true;
+    }
+
+    /**
+     * receiveBreak(fBreak)
+     *
+     * Called when the connected machine starts (or stops) sending a BREAK, which the 8251 reports as BREAK_DETECT.
+     *
+     * @this {VT100Serial}
+     * @param {boolean} fBreak
+     */
+    receiveBreak(fBreak)
+    {
+        this.bStatus &= ~VT100Serial.UART8251.STATUS.BREAK_DETECT;
+        if (fBreak) this.bStatus |= VT100Serial.UART8251.STATUS.BREAK_DETECT;
     }
 
     /**
@@ -315,14 +396,17 @@ export default class VT100Serial extends Device {
     {
         let fTransmitted = false;
         this.printf(MESSAGE.SERIAL, "transmitByte(%#04x)\n", b);
+        /*
+         * XOFF and XON are acted upon locally (if fAutoXOFF is set) AND passed along to the connected host,
+         * just as a real VT100 would; the host may not stop in time to prevent our own buffer from overflowing,
+         * but it should still reduce the amount of data that piles up in abReceived.
+         */
         if (this.fAutoXOFF) {
             if (b == 0x13) {        // XOFF
                 this.fAutoStop = true;
-                return false;
             }
-            if (b == 0x11) {        // XON
+            else if (b == 0x11) {   // XON
                 this.fAutoStop = false;
-                return false;
             }
         }
         if (this.sendData && this.sendData.call(this.connection, b)) {
@@ -447,6 +531,12 @@ export default class VT100Serial extends Device {
                     }
                     this.updateStatus.call(this.connection, pins);
                 }
+            }
+            /*
+             * Whenever SEND_BREAK changes (eg, when the BREAK key is pressed), notify any connected machine, too.
+             */
+            if (this.sendBreak && ((value ^ this.bCommand) & VT100Serial.UART8251.COMMAND.SEND_BREAK)) {
+                this.sendBreak.call(this.connection, !!(value & VT100Serial.UART8251.COMMAND.SEND_BREAK));
             }
             this.updateLEDs(value, this.bCommand);
             this.bCommand = value;
@@ -578,6 +668,11 @@ VT100Serial.UART8251 = {
         50, 75, 110, 134.5, 150, 200, 300, 600, 1200, 1800, 2000, 2400, 3600, 4800, 9600, 19200
     ]
 };
+
+/*
+ * Maximum number of received bytes that can be queued (about 4 seconds of data at 9600 baud).
+ */
+VT100Serial.RECV_MAX = 4096;
 
 VT100Serial.LEDS = {
     [VT100Serial.UART8251.COMMAND.DTR]:  "ledDTR",

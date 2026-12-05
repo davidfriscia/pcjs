@@ -10,7 +10,7 @@
 import MESSAGE from "./message.js";
 import Component from "../../../modules/v2/component.js";
 import StrLib from "../../../modules/v2/strlib.js";
-import { DEBUG, DEBUGGER, MAXDEBUG } from "./defines.js";
+import { DEBUG, DEBUGGER, MAXDEBUG, globals } from "./defines.js";
 
 /**
  * TimeLog objects record the duration of "work" and "idle" intervals, which normally alternate.
@@ -90,6 +90,12 @@ export default class CPU extends Component {
         this.mhzCurrent = this.mhzTarget = this.mhzBase * this.nTargetMultiplier;
 
         /**
+         * A machine can have more than one "setSpeed" control (eg, the CPU's own button and the Debugger
+         * Panel's), so we record all of them, and setSpeed() updates every one.
+         */
+        this.aSpeedControls = [];
+
+        /**
          * We add a number of flags to those initialized by Component.
          */
         this.flags.starting = this.flags.running = this.flags.yield = false;
@@ -124,6 +130,62 @@ export default class CPU extends Component {
 
         this.idRunTimeout = 0;
         this.onRunTimeout = this.runCPU.bind(this); // function onRunTimeout() { cpu.runCPU(); };
+
+        /**
+         * Browsers clamp nested setTimeout(fn, 0) calls to a minimum of 4ms, which costs us a
+         * substantial amount of time whenever runCPU() wants to yield for "as little time as possible"
+         * (ie, whenever we're behind our target speed).  So we use a MessageChannel for zero-delay
+         * yields instead; see scheduleRunCPU() for details.  We do this only in browsers, because an
+         * open MessagePort would keep Node's event loop alive; Node clamps zero-delay timeouts to 1ms,
+         * so there we use setImmediate() instead (which runs as soon as pending I/O has been processed).
+         * idYield is a token that lets us ignore any yields that were cancelled (eg, by startCPU) before
+         * they arrived.
+         */
+        this.portYield = null;
+        this.fnImmediate = null;
+        this.idYield = 0;
+        if (globals.browser && typeof MessageChannel != "undefined") {
+            let cpu = this;
+            let channel = new MessageChannel();
+            channel.port1.onmessage = function(event) {
+                if (cpu.idRunTimeout < 0 && event.data === cpu.idYield) cpu.runCPU();
+            };
+            this.portYield = channel.port2;
+        }
+        else if (typeof globals.node['setImmediate'] == "function") {
+            this.fnImmediate = globals.node['setImmediate'];
+        }
+    }
+
+    /**
+     * scheduleRunCPU(ms)
+     *
+     * Schedules the next runCPU() call.  For non-zero delays, we use setTimeout(); for zero delays,
+     * we post a message to ourselves instead (if MessageChannel is available), because browsers clamp
+     * nested zero-delay timeouts to 4ms, and that adds up quickly when we're trying to catch up; under
+     * Node, we use setImmediate() (if available) for the same reason.
+     *
+     * Either way, idRunTimeout is set to a non-zero value (a timeout ID or -1 for a pending yield),
+     * and any code that cancels the pending call (eg, startCPU) must reset idRunTimeout to zero.
+     *
+     * @this {CPU}
+     * @param {number} ms
+     */
+    scheduleRunCPU(ms)
+    {
+        if (ms > 0 || !this.portYield && !this.fnImmediate) {
+            this.idRunTimeout = setTimeout(this.onRunTimeout, ms);
+        } else {
+            let cpu = this, id = ++this.idYield;
+            this.idRunTimeout = -1;
+            if (this.portYield) {
+                this.portYield.postMessage(id);
+            } else {
+                this.fnImmediate(function() {
+                    if (cpu.idRunTimeout < 0 && id === cpu.idYield) cpu.runCPU();
+                });
+            }
+        }
     }
 
     /**
@@ -534,7 +596,7 @@ export default class CPU extends Component {
             break;
 
         case "setSpeed":
-            this.bindings[sBinding] = control;
+            this.aSpeedControls.push(control);
             control.onclick = function onClickSetSpeed() {
                 cpu.setSpeed(cpu.nTargetMultiplier << 1, true);
             };
@@ -763,8 +825,7 @@ export default class CPU extends Component {
             if (this.mhzTarget != mhzTarget) {
                 this.mhzTarget = mhzTarget;
                 let sSpeed = this.getSpeedTarget();
-                let controlSpeed = this.bindings["setSpeed"];
-                if (controlSpeed) controlSpeed.textContent = sSpeed;
+                for (let control of this.aSpeedControls) control.textContent = sSpeed;
                 this.printf(MESSAGE.NONE, "target speed: %s\n", sSpeed);
             }
             if (fUpdateFocus && this.cmp) this.cmp.updateFocus();
@@ -1116,12 +1177,17 @@ export default class CPU extends Component {
                 nCycles = ms > 0? this.getMSCycles(ms) : -ms;
                 /**
                  * If the CPU is currently executing a burst of cycles, the number of cycles it has executed in
-                 * that burst so far must NOT be charged against the cycle timeout we're about to set.  The simplest
-                 * way to resolve that is to immediately call endBurst() and bias the cycle timeout by the number
-                 * of cycles that the burst executed.
+                 * that burst so far must NOT be charged against the cycle timeout we're about to set.  When the
+                 * burst ends, all its cycles are charged against every timer (including this one), so we bias the
+                 * cycle timeout by the number of cycles that the burst has executed, and then end the burst, so
+                 * that the new timeout is honored.
+                 *
+                 * We used to end the burst with endBurst(), but that discarded the cycles the burst had executed,
+                 * so they were never charged against any timer, making all of them (including this one) fire late.
                  */
                 if (this.flags.running) {
-                    nCycles += this.endBurst();
+                    nCycles += this.nBurstCycles - this.nStepCycles;
+                    this.setBurstCycles(0);
                 }
                 timer[1] = nCycles;
             }
@@ -1291,7 +1357,7 @@ export default class CPU extends Component {
             this.assert(!this.idRunTimeout);
             let msTimeout = this.calcRemainingTime();
             if (DEBUG) this.addTimeLog(0, 0, msRunStop, msTimeout);
-            this.idRunTimeout = setTimeout(this.onRunTimeout, msTimeout);
+            this.scheduleRunCPU(msTimeout);
         }
     }
 
@@ -1314,7 +1380,7 @@ export default class CPU extends Component {
             return false;
         }
         if (this.idRunTimeout) {
-            clearTimeout(this.idRunTimeout);
+            if (this.idRunTimeout > 0) clearTimeout(this.idRunTimeout);
             this.idRunTimeout = 0;
         }
         /**

@@ -277,6 +277,11 @@ export default class Mouse extends Component {
         this.dbg = dbg;
         this.scale = cmp.getMachineParm('scaleMouse') || this.scale;
         /**
+         * Like a real serial mouse, we don't send a new packet until the previous one has been received;
+         * in the meantime, movement accumulates, and this timer checks periodically whether it can be sent.
+         */
+        this.timerMove = cpu.addTimer(this.id + ".move", this.sendMovement.bind(this));
+        /**
          * Enumerate all the Video components that we may need to interact with.
          */
         for (let video = null; (video = cmp.getMachineComponent("Video", video));) {
@@ -496,11 +501,11 @@ export default class Mouse extends Component {
      */
     captureAll()
     {
-        if (!this.fCaptured) {
-            for (let i = 0; i < this.aScreens.length; i++) {
-                if (this.captureMouse(this.aScreens[i])) this.fCaptured = true;
-            }
+        let fCaptured = false;
+        for (let i = 0; i < this.aScreens.length; i++) {
+            if (this.captureMouse(this.aScreens[i])) fCaptured = true;
         }
+        if (fCaptured) this.fCaptured = true;
     }
 
     /**
@@ -512,13 +517,23 @@ export default class Mouse extends Component {
     {
         if (this.fCaptured) {
             for (let i = 0; i < this.aScreens.length; i++) {
-                if (this.releaseMouse(this.aScreens[i])) this.fCaptured = false;
+                this.releaseMouse(this.aScreens[i]);
             }
+        }
+        /**
+         * Software that powers the mouse off (eg, BASIC-DOS's INT 33h function 1Fh) is done with it, so we also
+         * release the browser's pointer, if we locked it.
+         */
+        if (this.fLocked && this.aVideo.length) {
+            this.aVideo[0].lockPointer(false);
         }
     }
 
     /**
      * captureMouse(control)
+     *
+     * The event handlers are added only once (fCaptured is set after the first capture, and releaseMouse() leaves
+     * them in place), but the browser's pointer is hidden again every time the mouse becomes active.
      *
      * NOTE: addEventListener() wasn't supported in Internet Explorer until IE9, but that's OK, because
      * IE9 is the oldest IE we support anyway (since versions prior to IE9 lack the necessary HTML5 support).
@@ -530,6 +545,10 @@ export default class Mouse extends Component {
     captureMouse(control)
     {
         if (control) {
+            if (this.fCaptured) {
+                control['style']['cursor'] = "none";
+                return true;
+            }
             let mouse = this;
             control.addEventListener(
                 'mousemove',
@@ -578,14 +597,12 @@ export default class Mouse extends Component {
      *
      * @this {Mouse}
      * @param {HTMLElement} control from the HTML DOM
-     * @returns {boolean} true if event handlers were actually released, false if not
      */
     releaseMouse(control)
     {
         if (control) {
             control['style']['cursor'] = "auto";
         }
-        return false;
     }
 
     /**
@@ -598,10 +615,14 @@ export default class Mouse extends Component {
     processMouseEvent(event, fDown)
     {
         if (fDown !== undefined) {
-            if (this.fLocked === false) {
+            if (this.fLocked === false && this.fActive && !this.cmp.fShowDiagnostics) {
                 /**
                  * If there's no support for automatic pointer locking in the Video component, notifyPointerActive()
                  * will return false, and we will set fLocked to null, ensuring that we never attempt this again.
+                 *
+                 * The pointer is locked only while the mouse is active (ie, after software has powered it on), so a
+                 * click on the screen before then (eg, to give it the keyboard focus) leaves the pointer alone, and
+                 * not while the textarea overlay is shown (see Computer.toggleDiagnostics()), so its text can be selected.
                  */
                 if (!this.aVideo.length || !this.aVideo[0].notifyPointerActive(true)) {
                     this.fLocked = null;
@@ -690,14 +711,33 @@ export default class Mouse extends Component {
             if (xScaled || yScaled) {
                 this.printf(MESSAGE.MOUSE, "moveMouse(%s,%s)\n", xScaled, yScaled);
                 /**
-                 * As sendPacket() indicates, any x and y coordinates we supply are for diagnostic purposes only.
-                 * sendPacket() only cares about the xDelta and yDelta properties we provide above, which it then zeroes
-                 * on completion.
+                 * Movement accumulates in xDelta and yDelta until sendMovement() can send it (see sendPacket()).
                  */
-                this.xDelta = xScaled;
-                this.yDelta = yScaled;
-                this.sendPacket(null, xDiag, yDiag);
+                this.xDelta += xScaled;
+                this.yDelta += yScaled;
+                this.sendMovement();
             }
+        }
+    }
+
+    /**
+     * sendMovement()
+     *
+     * Sends any accumulated movement, unless the serial port is still receiving a previous packet, in which
+     * case we check again later.  Browsers can report mouse movements much faster than a serial mouse can send
+     * them (at 1200 baud, a 3-byte packet takes about 25ms), so without this, packets would pile up in the
+     * serial port, and the machine would see the mouse lag further and further behind.
+     *
+     * @this {Mouse}
+     */
+    sendMovement()
+    {
+        if (this.xDelta || this.yDelta) {
+            if (this.componentDevice && this.componentDevice.getReceiveCount()) {
+                this.cpu.setTimer(this.timerMove, 5);
+                return;
+            }
+            this.sendPacket();
         }
     }
 
@@ -720,12 +760,20 @@ export default class Mouse extends Component {
      */
     sendPacket(sDiag, xDiag, yDiag)
     {
-        let b1 = 0x40 | (this.fButton1? 0x20 : 0) | (this.fButton2? 0x10 : 0) | ((this.yDelta & 0xC0) >> 4) | ((this.xDelta & 0xC0) >> 6);
-        let b2 = this.xDelta & 0x3F;
-        let b3 = this.yDelta & 0x3F;
+        /**
+         * Each packet can report movement of at most 127 in either direction (or -128), so any movement beyond
+         * that remains in xDelta and yDelta for the next packet.
+         */
+        let xDelta = Math.max(-128, Math.min(127, this.xDelta));
+        let yDelta = Math.max(-128, Math.min(127, this.yDelta));
+        let b1 = 0x40 | (this.fButton1? 0x20 : 0) | (this.fButton2? 0x10 : 0) | ((yDelta & 0xC0) >> 4) | ((xDelta & 0xC0) >> 6);
+        let b2 = xDelta & 0x3F;
+        let b3 = yDelta & 0x3F;
         this.printf(MESSAGE.SERIAL + MESSAGE.ADDR, "%s%sserial packet [%#04x,%#04x,%#04x]\n", (sDiag? (sDiag + ": ") : ""), (yDiag !== undefined? ("mouse (" + xDiag + "," + yDiag + "): ") : ""), b1, b2, b3);
         this.componentDevice.receiveData([b1, b2, b3]);
-        this.xDelta = this.yDelta = 0;
+        this.xDelta -= xDelta;
+        this.yDelta -= yDelta;
+        if (this.xDelta || this.yDelta) this.cpu.setTimer(this.timerMove, 5);
     }
 
     /**

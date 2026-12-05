@@ -181,6 +181,43 @@ function createDriveInfo(argv, diskette)
         }
     }
 
+    /**
+     * --labeldate=DATE (eg, "1986-09-09T02:11", local time) dates the volume label of a disk built from files,
+     * instead of the current date, so that rebuilding a disk from the same files produces the same image.
+     */
+    let labelDate = argv['labeldate'];
+    if (typeof labelDate == "string") {
+        let date = new Date(labelDate);
+        if (isNaN(date)) {
+            printf("invalid label date: %s\n", labelDate);
+        } else {
+            driveInfo.dateLabel = date;
+        }
+    }
+
+    /**
+     * --attr=FILE:ATTRS[,FILE:ATTRS...] sets the attributes of files in the root of a disk built from files,
+     * where ATTRS is any combination of R (read-only), H (hidden), S (system), and A (archive) (eg,
+     * "--attr=IO.SYS:RHS,COMMAND.COM:R"); see readDirFiles() in disklib.js.
+     */
+    let attrs = argv['attr'];
+    if (typeof attrs == "string") {
+        driveInfo.attrs = {};
+        let attrBits = {'R': DiskInfo.ATTR.READONLY, 'H': DiskInfo.ATTR.HIDDEN, 'S': DiskInfo.ATTR.SYSTEM, 'A': DiskInfo.ATTR.ARCHIVE};
+        for (let spec of attrs.split(',')) {
+            let [name, letters = ""] = spec.split(':');
+            let attr = 0;
+            for (let c of letters.toUpperCase()) {
+                if (attrBits[c] === undefined) {
+                    printf("unrecognized attribute for %s: %s\n", name, c);
+                    continue;
+                }
+                attr |= attrBits[c];
+            }
+            driveInfo.attrs[name.toUpperCase()] = attr;
+        }
+    }
+
     driveInfo.sectorIDs = diskette && diskette.argv['sectorID'] || argv['sectorID'];
     driveInfo.sectorErrors = diskette && diskette.argv['sectorError'] || argv['sectorError'];
     driveInfo.suppData = diskLib.readFileSync(diskette && diskette.argv['suppData'] || argv['suppData']);
@@ -664,7 +701,10 @@ function processDisk(di, diskFile, argv, diskette = null, fSingle = false)
                     let sDiskettes = "";
                     let diskMatch = diskFile.match(/\/pcsig\/([0-9])[0-9]+-/);
                     if (diskMatch) {
-                        sDiskettes = "    diskettes: /machines/pcx86/diskettes.json,/disks/pcsigdisks/pcx86/diskettes.json\n";
+                        /**
+                         * The PC-SIG library is one of the menus of diskettes.json (see tools/misc/diskmenus.js).
+                         */
+                        sDiskettes = "    diskettes: /machines/pcx86/diskettes.json\n";
                     }
                     if (diskette.bootable) {
                         bootDisk = demoDisk;
@@ -1140,7 +1180,10 @@ function processArgs(argv, fSingle = false)
             processDisk(di, input, argv, null, fSingle);
             return true;
         }
-        if (input) printf("unable to process %s\n", input);
+        if (input) {
+            printf("unable to process %s\n", input);
+            process.exitCode = 1;
+        }
         return false;
     };
 
@@ -1186,6 +1229,7 @@ function processArgs(argv, fSingle = false)
         let offset = getArchiveOffset(input, arcType, argv['offset']);
         if (offset < 0) {
             printf("error: %s is not a supported archive file\n", input);
+            process.exitCode = 1;
             return true;
         }
         let listing = argv['list'];
@@ -1264,6 +1308,7 @@ function main(argc, argv)
             "--zip=[zipfile]\t":        "read all files in a ZIP archive"
         };
         let optionsOutput = {
+            "--attr=[file:attrs,...]":  "set attributes (R, H, S, A) of files in the root",
             "--drivetype=[value]":      "set drive type (eg, AT:1 or C:H:S or \"custom\")",
             "--dest=[directory]":       "write extracted files to destination directory",
             "--extract (-e)\t":         "extract all files in disks or archives",
@@ -1277,6 +1322,7 @@ function main(argc, argv)
             "--dump=[C:H:S:N]":         "dump N sectors starting at sector C:H:S",
             "--expand (-x)\t":          "expand all archives inside disk or archive",
             "--label=[label]\t":        "set volume label of output disk image",
+            "--labeldate=[date]":       "set date of volume label (eg, 1986-09-09T02:11)",
             "--list[=option]\t":        "listing option (dir, archive, unused, sorted, metadata)",
             "--normalize\t":            "convert line endings and character encoding of text files",
             "--partitioned (-p)":       "force partitioned disk image",

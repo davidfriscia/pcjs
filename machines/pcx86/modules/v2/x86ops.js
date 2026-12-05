@@ -1437,7 +1437,11 @@ X86.opARPL = function()
      * fashion, instead of using these in-line mode tests.
      */
     if (!(this.regCR0 & X86.CR0.MSW.PE) || I386 && (this.regPS & X86.PS.VM)) {
-        X86.opInvalid.call(this);
+        /**
+         * Since Windows generates thousands of these faults per second, and since we have nothing left to do
+         * here, we ask helpFault() to return instead of throwing an exception (which would also end the burst).
+         */
+        X86.helpFault.call(this, X86.EXCEPTION.UD_FAULT, undefined, undefined, undefined, true);
         return;
     }
     this.decodeModMemWord.call(this, X86.fnARPL);
@@ -1674,7 +1678,8 @@ X86.opINSw = function()
 /**
  * op=0x6E (OUTSB) (80186/80188 and up)
  *
- * NOTE: Segment overrides are ignored for this instruction, so we must use segDS instead of segData.
+ * NOTE: Unlike INS, whose destination is always ES, the source (DS) can be overridden, so we use segData
+ * (eg, the CS: OUTSB that OS/2 2.0 uses to load the VGA DAC from its own code segment).
  *
  * @this {CPUx86}
  */
@@ -1701,7 +1706,7 @@ X86.opOUTSb = function()
     if (nReps--) {
         let port = this.regEDX & 0xffff;
         if (!this.checkIOPM(port, 1, false)) return;
-        let b = this.getSOByte(this.segDS, this.regESI & maskAddr);
+        let b = this.getSOByte(this.segData, this.regESI & maskAddr);
         /**
          * helpFault() throws exceptions now, so inline checks of X86.OPFLAG.FAULT should no longer be necessary.
          *
@@ -1719,7 +1724,7 @@ X86.opOUTSb = function()
 /**
  * op=0x6F (OUTSW) (80186/80188 and up)
  *
- * NOTE: Segment overrides are ignored for this instruction, so we must use segDS instead of segData.
+ * NOTE: Unlike INS, whose destination is always ES, the source (DS) can be overridden, so we use segData.
  *
  * @this {CPUx86}
  */
@@ -1744,7 +1749,7 @@ X86.opOUTSw = function()
         if (this.opPrefixes & X86.OPFLAG.REPEAT) nCycles = 4;
     }
     if (nReps--) {
-        let w = this.getSOWord(this.segDS, this.regESI & maskAddr);
+        let w = this.getSOWord(this.segData, this.regESI & maskAddr);
         /**
          * helpFault() throws exceptions now, so inline checks of X86.OPFLAG.FAULT should no longer be necessary.
          *
@@ -2682,6 +2687,13 @@ X86.opMOVSb = function()
         nCycles = this.cycleCounts.nOpCyclesMovSrn;
         if (!(this.opPrefixes & X86.OPFLAG.REPEAT)) this.nStepCycles -= this.cycleCounts.nOpCyclesMovSr0;
     }
+    if (!BACKTRACK && nReps > 1) {
+        let n = this.copyString(nReps, 1, !!(this.regPS & X86.PS.DF));
+        if (n) {
+            if (n < nReps) this.rewindIP(true);
+            return;
+        }
+    }
     if (nReps--) {
         this.setSOByte(this.segES, this.regEDI & maskAddr, this.getSOByte(this.segData, this.regESI & maskAddr));
         /**
@@ -2715,6 +2727,13 @@ X86.opMOVSw = function()
         nDelta = 1;
         nCycles = this.cycleCounts.nOpCyclesMovSrn;
         if (!(this.opPrefixes & X86.OPFLAG.REPEAT)) this.nStepCycles -= this.cycleCounts.nOpCyclesMovSr0;
+    }
+    if (!BACKTRACK && nReps > 1) {
+        let n = this.copyString(nReps, this.sizeData, !!(this.regPS & X86.PS.DF));
+        if (n) {
+            if (n < nReps) this.rewindIP(true);
+            return;
+        }
     }
     if (nReps--) {
         this.setSOWord(this.segES, this.regEDI & maskAddr, this.getSOWord(this.segData, this.regESI & maskAddr));
@@ -2864,6 +2883,13 @@ X86.opSTOSb = function()
         nCycles = this.cycleCounts.nOpCyclesStoSrn;
         if (!(this.opPrefixes & X86.OPFLAG.REPEAT)) this.nStepCycles -= this.cycleCounts.nOpCyclesStoSr0;
     }
+    if (!BACKTRACK && nReps > 1) {
+        let n = this.fillString(nReps, 1, !!(this.regPS & X86.PS.DF));
+        if (n) {
+            if (n < nReps) this.rewindIP();
+            return;
+        }
+    }
     if (nReps--) {
         this.setSOByte(this.segES, this.regEDI & maskAddr, this.regEAX);
         /**
@@ -2918,6 +2944,13 @@ X86.opSTOSw = function()
         nDelta = 1;
         nCycles = this.cycleCounts.nOpCyclesStoSrn;
         if (!(this.opPrefixes & X86.OPFLAG.REPEAT)) this.nStepCycles -= this.cycleCounts.nOpCyclesStoSr0;
+    }
+    if (!BACKTRACK && nReps > 1) {
+        let n = this.fillString(nReps, this.sizeData, !!(this.regPS & X86.PS.DF));
+        if (n) {
+            if (n < nReps) this.rewindIP();
+            return;
+        }
     }
     if (nReps--) {
         this.setSOWord(this.segES, this.regEDI & maskAddr, this.regEAX);
@@ -4176,7 +4209,10 @@ X86.opREPZ = function()
  */
 X86.opHLT = function()
 {
-    if (I386 && (this.regPS & X86.PS.VM)) {
+    /**
+     * HLT is a privileged instruction: in protected mode, it requires CPL 0 (and V86-mode is CPL 3).
+     */
+    if (this.nCPL) {
         X86.helpFault.call(this, X86.EXCEPTION.GP_FAULT, 0);
         return;
     }

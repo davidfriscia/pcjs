@@ -1675,29 +1675,154 @@ export default class Debuggerx86 extends DbgLib {
     }
 
     /**
+     * dumpArena()
+     *
+     * Dumps BASIC-DOS's memory arena the way its DEBUG.COM's DM command does: every block in address order, with
+     * its address, length, owner, and name (or type), except that each of the system's blocks (and the memory below
+     * the first MCB) is shown as the drivers in it, plus any memory before or between them, as SYS (or DOS, if DOS
+     * is in it).
+     *
+     * BASIC-DOS stores the real-mode address of its arena in CPU_ARENA (0:0514h): either its first MCB (when the
+     * 8086 CPU driver manages memory, whose offset is always zero) or its first PMB (when the 80386 CPU driver
+     * does, with a table of PMBs at a nonzero offset in its system area).  All of those addresses are physical,
+     * so we read physical memory, and with paging, BASIC-DOS maps physical memory at linear address LIN_BASE, so
+     * we convert the linear addresses of its selectors to physical addresses, too.  The driver chain starts at DD_LIST (0:050Ah), and its links are segments in real
+     * mode and selectors in protected mode.  DOS is wherever its INT 20h handler is (DM gets DOS's segment from
+     * DOS_MSC_GETVARS instead, which we can't call).
+     *
+     * @this {Debuggerx86}
+     */
+    dumpArena()
+    {
+        let dbg = this, cpu = this.cpu;
+        let getByte = function(addr) { return cpu.probeAddr(addr, 1, true) & 0xff; };
+        let getShort = function(addr) { return cpu.probeAddr(addr, 2, true) & 0xffff; };
+        let getLong = function(addr) { return cpu.probeAddr(addr, 4, true) >>> 0; };
+        let getPhys = function(addr) {
+            if (addr !== X86.ADDR_INVALID && (addr >>> 0) >= Debuggerx86.BASICDOS.LIN_BASE) {
+                addr = (addr >>> 0) - Debuggerx86.BASICDOS.LIN_BASE;
+            }
+            return addr;
+        };
+        /**
+         * @param {number} sel
+         * @param {number} off
+         * @param {number} [type] (default is based on current CPU mode)
+         * @returns {number} (is the corresponding linear address, or X86.ADDR_INVALID)
+         */
+        let getLinear = function(sel, off, type) { return getPhys(dbg.getAddr(dbg.newAddr(off, sel, undefined, type))); };
+        let getName = function(addr) {
+            let s = "";
+            for (let i = 0; i < 8; i++) {
+                let b = getByte(addr + i);
+                if (b) s += (b >= 0x20 && b < 0x7f? String.fromCharCode(b) : '.');
+            }
+            return s;
+        };
+        /**
+         * Gather the blocks, describing each MCB the way the 8086 CPU driver's CPU_QUERY function does.
+         */
+        let aBlocks = [];
+        let addr = (getShort(Debuggerx86.BASICDOS.CPU_ARENA + 2) << 4) + getShort(Debuggerx86.BASICDOS.CPU_ARENA);
+        let fPMB = (getShort(Debuggerx86.BASICDOS.CPU_ARENA) != 0);
+        while (addr && aBlocks.length < 1024) {     // (CPU_ARENA is zero until CPU sets it, if RAM was zeroed)
+            let sig = getByte(addr), block;
+            if (sig != 0x4D && sig != 0x5A) break;
+            if (fPMB) {
+                block = {type: getByte(addr + 1), owner: getShort(addr + 2), addr: getLong(addr + 4), len: getLong(addr + 8), mcbType: getByte(addr + 0x10), name: addr + 0x18};
+                addr += 0x20;
+            } else {
+                let owner = getShort(addr + 1), paras = getShort(addr + 3);
+                block = {type: owner? Debuggerx86.BASICDOS.PMB_USED : 0, owner: owner, addr: addr + 0x10, len: paras << 4, mcbType: getByte(addr + 5), name: addr + 8};
+                addr += (paras + 1) << 4;
+            }
+            aBlocks.push(block);
+            if (sig == 0x5A) break;
+        }
+        if (!aBlocks.length) {
+            this.printf("no BASIC-DOS memory arena\n");
+            return;
+        }
+        let fProt = cpu.isProtMode();
+        let selDOS = getShort(getPhys(cpu.addrIDT) + (0x20 << (fProt? 3 : 2)) + 2);
+        let addrDOS = getLinear(selDOS, 0, fProt? Debuggerx86.ADDRTYPE.PROT : Debuggerx86.ADDRTYPE.REAL);
+        let addrCur = 0;
+        let printSpan = function(addrEnd) {
+            dbg.printf("%06X %06X ", addrCur & 0xffffff, (addrEnd - addrCur) & 0xffffff);
+            addrCur = addrEnd;
+        };
+        let printSys = function(addrEnd) {
+            if (addrEnd != addrCur) {
+                let fDOS = (addrDOS !== X86.ADDR_INVALID && addrDOS >= addrCur && addrDOS < addrEnd);
+                printSpan(addrEnd);
+                dbg.printf("%04X <%s>\n", Debuggerx86.BASICDOS.OWNER_SYS, fDOS? "DOS" : "SYS");
+            }
+        };
+        let printDrivers = function(addrStart, addrEnd) {
+            addrCur = addrStart;
+            let off = getShort(Debuggerx86.BASICDOS.DD_LIST), sel = getShort(Debuggerx86.BASICDOS.DD_LIST + 2);
+            for (let n = 0; off != 0xffff && n < 256; n++) {
+                let addrDrv = getLinear(sel, off);
+                if (addrDrv === X86.ADDR_INVALID) break;
+                off = getShort(addrDrv);
+                sel = getShort(addrDrv + 2);
+                if (addrDrv < addrCur || addrDrv >= addrEnd) continue;
+                printSys(addrDrv);
+                let addrNext = (off == 0xffff? X86.ADDR_INVALID : getLinear(sel, off));
+                printSpan(addrNext !== X86.ADDR_INVALID && addrNext > addrCur && addrNext <= addrEnd? addrNext : addrEnd);
+                dbg.printf("%04X %s\n", Debuggerx86.BASICDOS.OWNER_SYS, getName(addrDrv + 0x0A));
+            }
+            printSys(addrEnd);
+        };
+        this.printf("Addr   Length Own  Name\n");
+        for (let i = 0; i < aBlocks.length; i++) {
+            let block = aBlocks[i];
+            let fNamed = !!getByte(block.name);
+            if (!i && block.addr) {
+                printDrivers(0, block.addr - 0x10);
+            }
+            if (block.type == Debuggerx86.BASICDOS.PMB_USED && block.owner == Debuggerx86.BASICDOS.OWNER_SYS && !fNamed) {
+                printDrivers(block.addr, block.addr + block.len);
+                continue;
+            }
+            this.printf("%06X %06X %04X ", block.addr & 0xffffff, block.len & 0xffffff, block.owner);
+            if (fNamed) {
+                this.printf("%s\n", getName(block.name));
+                continue;
+            }
+            let type = block.type;
+            if (type == Debuggerx86.BASICDOS.PMB_USED) {
+                type = (block.owner <= Debuggerx86.BASICDOS.OWNER_SYS? block.owner : (block.mcbType || 0xff));
+            }
+            let sType = Debuggerx86.BASICDOS.TYPES[type];
+            this.printf("%s\n", sType? '<' + sType + '>' : "");
+        }
+    }
+
+    /**
      * dumpDOS(asArgs)
      *
-     * Dumps DOS MCBs (Memory Control Blocks).
-     *
-     * TODO: Add some code to detect the current version of DOS (if any) and locate the first MCB automatically.
+     * Dumps DOS MCBs (Memory Control Blocks), starting with the given MCB segment, or without one, BASIC-DOS's
+     * memory arena (see dumpArena()).
      *
      * @this {Debuggerx86}
      * @param {Array.<string>} asArgs
      */
     dumpDOS(asArgs)
     {
-        let mcb;
         let sMCB = asArgs[0];
-        if (sMCB) {
-            mcb = this.parseValue(sMCB);
+        if (!sMCB) {
+            this.dumpArena();
+            return;
         }
+        let mcb = this.parseValue(sMCB);
         if (mcb === undefined) {
             this.printf("invalid MCB\n");
             return;
         }
         this.printf("dumpMCB(%#06x)\n", mcb);
         while (mcb) {
-            let dbgAddr = this.newAddr(0, mcb);
+            let dbgAddr = this.newAddr(0, mcb, undefined, Debuggerx86.ADDRTYPE.REAL);
             let bSig = this.getByte(dbgAddr, 1);
             let wPID = this.getShort(dbgAddr, 2);
             let wParas = this.getShort(dbgAddr, 5);
@@ -3694,7 +3819,14 @@ export default class Debuggerx86 extends DbgLib {
     {
         if (this.vectorSkip < 0) {
             this.vectorTrace = vector;
-            if (vector == Interrupts.VxD.VECTOR && fProt && this.fWinDbg !== undefined) {
+            /**
+             * VxD service calls (INT 20h followed by a service ID) come only from 32-bit code; other protected-mode
+             * INT 20h calls (eg, a 16-bit program terminating under BASIC-DOS or in a Windows DOS box) are not VxD
+             * calls, and a temporary breakpoint at one of those addresses would halt the machine whenever any other
+             * code later ran at the same linear address.
+             */
+            if (vector == Interrupts.VxD.VECTOR && fProt && this.fWinDbg !== undefined &&
+                this.cpu.segCS.sizeData == 4) {
                 let dbgAddr = this.newAddr(this.cpu.getIP(), this.cpu.getCS());
                 /**
                  * Since nDebugState is normally only used by addresses stored in the history buffer
@@ -6474,11 +6606,11 @@ export default class Debuggerx86 extends DbgLib {
                     bOp2 = this.getByte(dbgAddr);
                     this.incAddr(dbgAddr, 1);
                     /**
-                     * Look for INT 0x32 functions 4-6 and skip over the null-terminated string following the interrupt.
+                     * Look for INT 0x2B functions 3-6 and skip over the null-terminated string following the interrupt.
                      */
-                    if (bOp2 == 0x32) {
+                    if (bOp2 == 0x2B) {
                         let regAH = (this.cpu.regEAX >> 8) & 0xFF;
-                        if (regAH >= 0x04 && regAH <= 0x06) {
+                        if (regAH >= 0x03 && regAH <= 0x06) {
                             let limit = 128;
                             while ((bOp2 = this.getByte(dbgAddr)) && limit--) {
                                 this.incAddr(dbgAddr, 1);
@@ -7215,6 +7347,23 @@ if (DEBUGGER) {
     };
 
     /**
+     * BASIC-DOS definitions for dumpArena(): the low memory locations of DD_LIST and CPU_ARENA (see bios.inc),
+     * PMBTYPE_USED (see cpu.inc), MCBOWNER_SYSTEM (see dosapi.inc), and the names that DEBUG.COM's DM command
+     * displays for each block type (a PMB type, an owner, or an MCB type; see MA_TYPES in dbgdev.asm).
+     */
+    Debuggerx86.BASICDOS = {
+        DD_LIST:    0x50A,
+        CPU_ARENA:  0x514,
+        LIN_BASE:   0xC0000000,     // with paging, the linear address of physical memory
+        PMB_USED:   0x01,
+        OWNER_SYS:  0x08,
+        TYPES: {
+            0x00: "FREE", 0x02: "CPU", 0x03: "RSVD", 0x08: "SYS", 0x41: "ARR", 0x43: "CODE", 0x45: "ENV",
+            0x46: "FUNC", 0x53: "STR", 0x54: "TEXT", 0x56: "VAR", 0xFF: "DATA"
+        }
+    };
+
+    /**
      * CPU instruction ordinals
      *
      * Note that individual instructions end with ordinal 163 and instruction groups begin with ordinal 164;
@@ -7681,9 +7830,9 @@ if (DEBUGGER) {
     /* 0x67 */ [Debuggerx86.INS.AS,    Debuggerx86.TYPE_PREFIX | Debuggerx86.TYPE_80386],
 
     /* 0x68 */ [Debuggerx86.INS.PUSH,  Debuggerx86.TYPE_IMM    | Debuggerx86.TYPE_WORD  | Debuggerx86.TYPE_IN   | Debuggerx86.TYPE_80186],
-    /* 0x69 */ [Debuggerx86.INS.IMUL,  Debuggerx86.TYPE_REG    | Debuggerx86.TYPE_SHORT | Debuggerx86.TYPE_BOTH | Debuggerx86.TYPE_80186, Debuggerx86.TYPE_MODRM | Debuggerx86.TYPE_WORD  | Debuggerx86.TYPE_IN, Debuggerx86.TYPE_IMM | Debuggerx86.TYPE_WORD  | Debuggerx86.TYPE_IN],
+    /* 0x69 */ [Debuggerx86.INS.IMUL,  Debuggerx86.TYPE_REG    | Debuggerx86.TYPE_WORD  | Debuggerx86.TYPE_OUT  | Debuggerx86.TYPE_80186, Debuggerx86.TYPE_MODRM | Debuggerx86.TYPE_WORD  | Debuggerx86.TYPE_IN, Debuggerx86.TYPE_IMM | Debuggerx86.TYPE_WORD  | Debuggerx86.TYPE_IN],
     /* 0x6A */ [Debuggerx86.INS.PUSH,  Debuggerx86.TYPE_IMM    | Debuggerx86.TYPE_SBYTE | Debuggerx86.TYPE_IN   | Debuggerx86.TYPE_80186],
-    /* 0x6B */ [Debuggerx86.INS.IMUL,  Debuggerx86.TYPE_REG    | Debuggerx86.TYPE_SHORT | Debuggerx86.TYPE_OUT  | Debuggerx86.TYPE_80186, Debuggerx86.TYPE_MODRM | Debuggerx86.TYPE_WORD  | Debuggerx86.TYPE_IN, Debuggerx86.TYPE_IMM | Debuggerx86.TYPE_BYTE  | Debuggerx86.TYPE_IN],
+    /* 0x6B */ [Debuggerx86.INS.IMUL,  Debuggerx86.TYPE_REG    | Debuggerx86.TYPE_WORD  | Debuggerx86.TYPE_OUT  | Debuggerx86.TYPE_80186, Debuggerx86.TYPE_MODRM | Debuggerx86.TYPE_WORD  | Debuggerx86.TYPE_IN, Debuggerx86.TYPE_IMM | Debuggerx86.TYPE_SBYTE | Debuggerx86.TYPE_IN],
     /* 0x6C */ [Debuggerx86.INS.INS,   Debuggerx86.TYPE_ESDI   | Debuggerx86.TYPE_BYTE  | Debuggerx86.TYPE_OUT  | Debuggerx86.TYPE_80186, Debuggerx86.TYPE_DX    | Debuggerx86.TYPE_IN],
     /* 0x6D */ [Debuggerx86.INS.INS,   Debuggerx86.TYPE_ESDI   | Debuggerx86.TYPE_WORD  | Debuggerx86.TYPE_OUT  | Debuggerx86.TYPE_80186, Debuggerx86.TYPE_DX    | Debuggerx86.TYPE_IN],
     /* 0x6E */ [Debuggerx86.INS.OUTS,  Debuggerx86.TYPE_DX     | Debuggerx86.TYPE_IN    | Debuggerx86.TYPE_80186, Debuggerx86.TYPE_DSSI | Debuggerx86.TYPE_BYTE  | Debuggerx86.TYPE_IN],

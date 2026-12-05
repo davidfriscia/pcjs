@@ -563,7 +563,7 @@ export default class FPUx86 extends Component {
      */
     checkResult(v)
     {
-        return !isFinite(v)? !this.setException(v === Infinity? X86.FPU.STATUS.OE : X86.FPU.STATUS.UE) : true;
+        return !isFinite(v)? !this.setException(isNaN(v)? X86.FPU.STATUS.IE : X86.FPU.STATUS.OE) : true;
     }
 
     /**
@@ -634,9 +634,16 @@ export default class FPUx86 extends Component {
     {
         let quotient = null;
         if (dividend != null && divisor != null) {
-            if (divisor || !this.setException(X86.FPU.STATUS.DE)) {
+            if (divisor) {
                 quotient = dividend / divisor;
                 if (!this.checkResult(quotient)) quotient = null;
+            }
+            /**
+             * A zero divisor is a zero-divide exception (ZE), or for 0 / 0, an invalid operation (IE); if the
+             * exception is masked, the result is a signed infinity (or for 0 / 0, a NaN), which isn't an overflow.
+             */
+            else if (!this.setException(dividend? X86.FPU.STATUS.ZE : X86.FPU.STATUS.IE)) {
+                quotient = dividend / divisor;
             }
         }
         return quotient;
@@ -2663,9 +2670,9 @@ FPUx86.FPTAN = function()
  * FPREM is important for reducing arguments to the periodic transcendental functions such as FPTAN.  Because FPREM
  * produces an exact result, no round-off error is introduced into the calculation.
  *
- * When reduction is complete, the three least-significant bits of the quotient are stored in the condition code bits
- * C3, C1, and C0, respectively.  When arguments to the tangent function are reduced by pi/4, this result can be used
- * to identify the octant that contained the original angle.
+ * When reduction is complete, the three least-significant bits of the quotient (Q2, Q1, and Q0) are stored in the
+ * condition code bits C0, C3, and C1, respectively.  When arguments to the tangent function are reduced by pi/4, this
+ * result can be used to identify the octant that contained the original angle.
  *
  * The FPREM function operates differently than specified by the IEEE 754 standard when rounding the quotient to form
  * a partial remainder (see the algorithm).  The FPREM1 function (80287XL and up) is provided for compatibility with
@@ -2684,8 +2691,8 @@ FPUx86.FPTAN = function()
  *          ST(0) = ST(0) - (ST(1) * q)
  *          C2 = 0
  *          C0 = BIT 2 of q
- *          C1 = BIT 1 of q
- *          C3 = BIT 0 of q
+ *          C3 = BIT 1 of q
+ *          C1 = BIT 0 of q
  *      ELSE
  *          n = a number between 32 and 63
  *          q = ROUND((ST(0) / ST(1)) / 2^(t-n), CHOP)
@@ -2702,7 +2709,20 @@ FPUx86.FPTAN = function()
  */
 FPUx86.FPREM = function()
 {
-    this.setST(0, this.getST(0) % this.getST(1));
+    /**
+     * JavaScript's % operator produces the exact remainder (with the sign of the dividend), so the reduction is
+     * always complete (C2 = 0), and we can recover the quotient (q) from the remainder to set C0, C3, and C1.
+     */
+    let a = this.getST(0);
+    let b = this.getST(1);
+    let r = a % b;
+    if (this.setST(0, r)) {
+        let q = Math.abs(Math.round((a - r) / b));
+        this.regStatus &= ~(X86.FPU.STATUS.C0 | X86.FPU.STATUS.C1 | X86.FPU.STATUS.C2 | X86.FPU.STATUS.C3);
+        if (q & 4) this.regStatus |= X86.FPU.STATUS.C0;
+        if (q & 2) this.regStatus |= X86.FPU.STATUS.C3;
+        if (q & 1) this.regStatus |= X86.FPU.STATUS.C1;
+    }
 };
 
 /**
@@ -2715,11 +2735,16 @@ FPUx86.FRSTOR = function()
     let cpu = this.cpu;
     let addr = this.loadEnv(cpu.regEA);
     let a = this.intTmpTR;
+    /**
+     * We store each register directly, rather than with setTR(), which would mark every register in use and
+     * check every value for an exception; FRSTOR must restore the tags and status that loadEnv() loaded, as-is
+     * (eg, a session switch that saves and restores an FPU stack with only a few values on it).
+     */
     for (let i = 0; i < this.regStack.length; i++) {
         a[0] = cpu.getLong(addr);
         a[1] = cpu.getLong(addr += 4);
         a[2] = cpu.getShort(addr += 4);
-        this.setTR(i, a);
+        this.regStack[(this.iST + i) & 7] = this.getLRFromTR(a);
         addr += 2;
     }
 };

@@ -377,7 +377,7 @@ export default class Input extends Device {
                                 }
                             }
                             input.onKeyCode(keyCode, down, autoRelease);
-                            input.setFocus();
+                            input.setFocus(false);
                         });
                     } else {
                         if (Input.DEBUG) input.printf("click map element '%s' not found\n", binding);
@@ -493,12 +493,22 @@ export default class Input extends Device {
              * enough time to notice the input before releasing it.
              */
             if (this.time && this.releaseDelay) {
-                let input = this;
-                this.timerInputRelease = this.time.addTimer("timerInputRelease", function onInputRelease() {
-                    if (state.xStart < 0 && state.yStart < 0) { // auto-release ONLY if it's REALLY released
+                /**
+                 * Since addSurface() may be called more than once (eg, by a Monitor device), there is
+                 * only one timer, and it must check the state of every surface, not just the last one added.
+                 */
+                if (!this.aSurfaceStates) this.aSurfaceStates = [];
+                this.aSurfaceStates.push(state);
+                if (!this.timerInputRelease) {
+                    let input = this;
+                    this.timerInputRelease = this.time.addTimer("timerInputRelease", function onInputRelease() {
+                        for (let i = 0; i < input.aSurfaceStates.length; i++) {
+                            let s = input.aSurfaceStates[i];
+                            if (s.xStart >= 0 || s.yStart >= 0) return;     // auto-release ONLY if it's REALLY released
+                        }
                         input.setPosition(-1, -1);
-                    }
-                });
+                    });
+                }
             }
         }
 
@@ -789,7 +799,8 @@ export default class Input extends Device {
                  */
                 let focusElement = input.altFocus? input.altFocusElement : input.focusElement;
                 if (focusElement) {
-                    let x = window.scrollX, y = window.scrollY;
+                    let x = window.scrollX;
+                    let y = window.scrollY;
                     focusElement.focus();
                     window.scrollTo(x, y);
                 }
@@ -1024,6 +1035,15 @@ export default class Input extends Device {
         if (down != undefined) {
             keyCode = Input.FF_KEYCODE[code] || code;       // fix any Firefox-specific keyCodes
             keyName = Input.KEYNAME[code];
+            /**
+             * HACK for the Apple Magic Keyboard connected to an iPad: iPadOS inexplicably generates CTRL-ENTER
+             * whenever CTRL-C is pressed, so we undo that behavior (at the loss of a genuine CTRL-ENTER, sadly).
+             * PCx86 (v2) has the same hack.  Only keyCode changes, so that the event is still consumed as an
+             * ENTER (see the keyMap return below); otherwise, iPadOS's default action scrolls the page.
+             */
+            if (keyCode == Input.KEYCODE.CR && (this.keyMods & Input.KEYMOD.CTRLS) && this.isUserAgent("iOS")) {
+                keyCode = Input.KEYCODE.C;
+            }
             let keyMod = Input.KEYCODEMOD[keyCode];
             let fRight = (event && event.location == Input.LOCATION.RIGHT);
             if ((keyMod & Input.KEYMOD.LEFT) && fRight) {
@@ -1118,8 +1138,11 @@ export default class Input extends Device {
                 /**
                  * At this point, I used to return true, indicating that we're not interested in a keypress
                  * event, but in fact, onkeyCode() is now interested in them only insofar as letters can convey
-                 * information about the state of CAPS-LOCK (see above).
+                 * information about the state of CAPS-LOCK (see above).  So we still return true for every
+                 * other key, because otherwise the browser performs its default action; eg, TAB moves focus
+                 * off the machine, which then also loses the TAB keyup, leaving the key stuck down.
                  */
+                return (code < Input.KEYCODE.A || code > Input.KEYCODE.Z);
             }
         }
         return false;
@@ -1373,8 +1396,9 @@ export default class Input extends Device {
      * after starting the machine.
      *
      * @this {Input}
+     * @param {boolean} [fScroll] (false to leave the page's scroll position alone, eg, after a soft-key click)
      */
-    setFocus()
+    setFocus(fScroll = true)
     {
         /**
          * In addition, we now check machine.isReady(), to avoid jerking the page's focus around when a machine is first
@@ -1384,8 +1408,19 @@ export default class Input extends Device {
         let focusElement = this.altFocus? this.altFocusElement : this.focusElement;
         if (focusElement && this.machine.isReady()) {
             this.printf(MESSAGE.INPUT, 'setFocus("%s")\n', focusElement.id || focusElement.nodeName);
-            focusElement.focus();
-            focusElement.scrollIntoView();      // one would have thought focus() would do this, but apparently not....
+            if (fScroll) {
+                focusElement.focus();
+                focusElement.scrollIntoView();  // one would have thought focus() would do this, but apparently not....
+            } else {
+                /**
+                 * Setting focus on an element can cause the browser to scroll it into view, so we use the same
+                 * scrollTo() work-around as onMouseDown().
+                 */
+                let x = window.scrollX;
+                let y = window.scrollY;
+                focusElement.focus();
+                window.scrollTo(x, y);
+            }
         }
     }
 

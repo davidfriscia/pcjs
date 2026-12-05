@@ -4,10 +4,16 @@
 {%- assign machine_layout = include.layout -%}
 {%- capture machine_name -%}{{ include.name | default: "PCjs Machine" }}{%- endcapture -%}
 {%- assign machine_errors = "" -%}
+{%- assign machine_page_name = nil -%}
 {%- assign machine_does_not_exist = true -%}
+{%- comment -%}
+A page's machine "name" (eg, "DEC VT100 Debugger Terminal") is the heading above the machine, in place of the name
+in its configuration file.
+{%- endcomment -%}
 {%- for candidate in page.machines -%}
   {%- if candidate.id == machine_id -%}
     {%- assign machine = candidate -%}
+    {%- if candidate.name -%}{%- assign machine_page_name = candidate.name -%}{%- endif -%}
     {%- if candidate.type -%}{%- assign machine_type = candidate.type -%}{%- endif -%}
     {%- if candidate.config -%}{%- assign machine_config = candidate.config -%}{%- endif -%}
     {%- if candidate.layout -%}{%- assign machine_layout = candidate.layout | replace: "/_includes/", "" | replace: ".html", "" -%}{%- endif -%}
@@ -67,8 +73,9 @@
     {%- assign machine_data = site.data.machines[machine_type] -%}
   {%- endunless -%}
   {%- if machine_name == "PCjs Machine" -%}
-    {%- if machine.name -%}
-      {%- assign machine_name = machine.name -%}
+    {%- assign machine_title = machine_page_name | default: machine.name -%}
+    {%- if machine_title -%}
+      {%- assign machine_name = machine_title -%}
     {%- elsif machine_type -%}
       {%- capture machine_name -%}{{ machine_type | upcase | replace:"X86","x86" }} Machine{%- endcapture -%}
     {%- endif -%}
@@ -128,7 +135,7 @@
         {%- capture component_config -%}{ {{ default_config }},autoPower:{{ component.autoPower | default: "true" }},busWidth:{{ component.busWidth | default: "0" }} }{%- endcapture -%}
       {%- endif -%}
     {%- elsif component.class == "chipset" -%}
-      {%- capture component_config -%}{ {{ default_config }},model:'{{ component.model }}',scaleTimers:{{ component.scaleTimers | default: "false" }},sw1:'{{ machine_component.sw1 | default: component.sw1 }}',sw2:'{{ machine_component.sw2 | default: component.sw2 }}',sound:{{ component.sound | default: "true" }},floppies:{ {{ component.floppies }} },monitor:'{{ component.monitor }}',dateRTC:'{{ component.dateRTC }}' }{%- endcapture -%}
+      {%- capture component_config -%}{ {{ default_config }},model:'{{ component.model }}',scaleTimers:{{ component.scaleTimers | default: "false" }},sw1:'{{ machine_component.sw1 | default: component.sw1 }}',sw2:'{{ machine_component.sw2 | default: component.sw2 }}',sound:{{ component.sound | default: "true" }},floppies:'{{ component.floppies }}',monitor:'{{ component.monitor }}',dateRTC:'{{ component.dateRTC }}' }{%- endcapture -%}
     {%- elsif component.class == "cpu" -%}
       {%- capture component_config -%}{ {{ default_config }},model:'{{ component.model }}',stepping:'{{ component.stepping }}',fpu:{{ component.fpu | default: "0" }},multiplier:{{ component.multiplier | default: "1" }},autoStart:{{ component.autoStart | default: "undefined" }},addrReset:{{ component.addrReset | default: "0" }} }{%- endcapture -%}
     {%- elsif component.class == "debugger" -%}
@@ -138,6 +145,8 @@
         {%- capture component_autoMount -%}{%- for drive in component.autoMount -%}{{ drive[0] }}:{%- if drive[1].name -%}{name:&quot;{{ drive[1].name }}&quot;}{%- else -%}{path:&quot;{{ drive[1].path }}&quot;}{%- endif -%},{%- endfor -%}@{%- endcapture -%}
       {%- endif -%}
       {%- capture component_config -%}{ {{ default_config }},autoMount:'{ {{ component_autoMount | replace: ",@", "" }} }',diskettes:'{{ component.diskettes }}',server:'{{ component.server }}' }{%- endcapture -%}
+    {%- elsif component.class == "fpu" -%}
+      {%- capture component_config -%}{ {{ default_config }},model:{{ component.model | default: "8087" }},stepping:'{{ component.stepping }}' }{%- endcapture -%}
     {%- elsif component.class == "hdc" -%}
       {%- capture component_drives -%}{%- for drive in component.drives -%}{ name:&quot;{{ drive.name }}&quot;,type:{{ drive.type | default: "3" }},path:&quot;{{ drive.path }}&quot; },{%- endfor -%}@{%- endcapture -%}
       {%- capture component_config -%}{ {{ default_config }},drives:'[{{ component_drives | replace: ",@", "" }}]',type:'{{ component.type | default: "XT" }}',server:'{{ component.server }}' }{%- endcapture -%}
@@ -154,7 +163,9 @@
     {%- elsif component.class == "rom" -%}
       {%- capture component_config -%}{ {{ default_config }},addr:{{ component.addr | default: "0" }},size:{{ component['size'] | default: "0" }},file:'{{ component.file }}',alias:{{ component.alias | default: "null" }},notify:'{{ component.notify }}' }{%- endcapture -%}
     {%- elsif component.class == "serial" -%}
-      {%- capture component_config -%}{ {{ default_config }},adapter:{{ component.adapter | default: "0" }},binding:'{{ component.binding }}',baudReceive:{{ component.baudReceive | default: "0" }},baudTransmit:{{ component.baudTransmit | default: "0" }},tabSize:{{ component.tabSize | default: "0" }},charBOL:{{ component.charBOL | default: "0" }},upperCase:{{ component.upperCase | default: "false" }} }{%- endcapture -%}
+      {%- capture component_config -%}{ {{ default_config }},adapter:{{ component.adapter | default: "0" }},binding:'{{ component.binding }}',baudReceive:{{ component.baudReceive | default: "0" }},baudTransmit:{{ component.baudTransmit | default: "0" }},tabSize:{{ component.tabSize | default: "0" }},charBOL:{{ component.charBOL | default: "0" }},maxBuffer:{{ component.maxBuffer | default: "0" }},upperCase:{{ component.upperCase | default: "false" }} }{%- endcapture -%}
+    {%- elsif component.class == "soundblaster" -%}
+      {%- capture component_config -%}{ {{ default_config }},model:'{{ component.model }}',port:{{ component.port | default: "0x220" }},irq:{{ component.irq | default: "7" }},dma:{{ component.dma | default: "1" }},volume:{{ component.volume | default: "-1" }} }{%- endcapture -%}
     {%- elsif component.class == "video" -%}
       {%- capture component_class %} pcjs-screen{%- endcapture -%}
       {%- capture component_config -%}{ {{ default_config }},model:'{{ machine_component.model | default: component.model }}',memory:'{{ machine_component.memory | default: component.memory }}',screenWidth:{{ component.screenWidth | default: "640" }},screenHeight:{{ component.screenHeight | default: "400" }},screenColor:'{{ component.screenColor }}',fontROM:'{{ component.fontROM }}',fontColor:'{{ component.fontColor }}',charCols:{{ component.charCols | default: 80 }},charRows:{{ component.charRows | default: 25 }},touchScreen:'{{ component.touchScreen }}',scale:{{ component.scale | default: false }},switches:'{{ component.switches }}',autoLock:{{ component.autoLock | default: false }},aspectRatio:{{ component.aspectRatio | default: 0 }},smoothing:{{ component.smoothing | default: "null" }},flicker:{{ component.flicker | default: 1.0 }} }{%- endcapture -%}
@@ -268,7 +279,7 @@
             {%- elsif control.type == "text" %}
             <input class="{{ machine_type }}-binding" type="text" style="width:auto;" data-value="{type:'text',binding:'{{ control.id }}'}" value="" autocapitalize="off">
             {%- elsif control.type == "textarea" %}
-            <textarea class="{{ machine_type }}-binding pcjs-textarea" style="width:{{ control.width | default: "100%" }};height:{{ control.height | default: "auto" }};resize:{{ control.resize | default: "vertical" }};" data-value="{type:'{{ control.type }}',binding:'{{ control.id }}'}" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+            <textarea class="{{ machine_type }}-binding pcjs-textarea"{% if control.cols %} cols="{{ control.cols }}"{% endif %}{% if control.rows %} rows="{{ control.rows }}"{% endif %}{% if control.wrap %} wrap="{{ control.wrap }}"{% endif %} style="width:{{ control.width | default: "100%" }};height:{{ control.height | default: "auto" }};resize:{{ control.resize | default: "vertical" }};" data-value="{type:'{{ control.type }}',binding:'{{ control.id }}'}" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
             {%- else %}
             <!-- unrecognized control type: {{ control.type }} -->
             {%- endif %}

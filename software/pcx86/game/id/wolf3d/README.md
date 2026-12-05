@@ -7,15 +7,15 @@ preview: images/screenshot1.jpg
 machines:
   - id: deskpro386
     type: pcx86
-    config: /machines/pcx86/compaq/deskpro386/vga/2048kb/machine.xml
+    config: /machines/pcx86/compaq/deskpro386/vga/2048kb/soundblaster/machine.xml
     drives: '[{name:"10Mb Hard Disk",type:1,path:"/harddisks/pcx86/10mb/COMPAQ331-WOLF3D.json"}]'
     floppyDrives: '[{boot:false},{boot:false}]'
     autoMount:
       A:
         name: Wolfenstein 3D 1.4
       B:
-        name: None
-    autoType: \r\rCD WOLF3D\rWOLF3D\r
+        name: MS Mouse 5.00 (SYSTEM)
+    autoType: \r\rB:MOUSE\r$30C:\rCD WOLF3D\rWOLF3D\r
 ---
 
 This is a shareware version (1.4) of Wolfenstein 3D.  Directory listings and screenshots are

@@ -448,7 +448,14 @@ X86.helpCALLF = function(off, sel)
     this.opLSP = this.regLSP;
     let oldIP = this.getIP();
     let oldSize = (I386? this.sizeData : 2);
+    this.segCS.sizeGate = 0;
     if (this.setCSIP(off, sel, true) != null) {
+        /**
+         * A call through a call gate pushes a return address the size of the gate, whatever the operand size
+         * of the CALL (eg, OS/2 2.0's 16-bit device drivers call DevHlp through an 80386 call gate, and DevHlp
+         * returns with a 32-bit RETF).
+         */
+        if (this.segCS.sizeGate) oldSize = this.segCS.sizeGate;
         /**
          * When the OPERAND size is 32 bits, the 80386 will decrement the stack pointer by 4, write the selector
          * into the 2 lower bytes, and leave the 2 upper bytes untouched; at least, that's the case for all other
@@ -483,52 +490,6 @@ X86.helpINT = function(nIDT, nError, nBytes = 0, nCycles = 0)
     let oldPS = this.getPS();
     let oldCS = this.getCS();
     let oldIP = this.getIP();
-    /**
-     * Support for INT 06h operation checks.  The only operation we consume is the one reserved for breakpoints,
-     * and only if our debugger is running.  All these should only occur in DEBUG builds of the underlying operating
-     * system (ie, BASIC-DOS), which should clean up after itself.  See https://github.com/jeffpar/basicdos.
-     */
-    if (nIDT == 0x06 && this.model <= X86.MODEL_8088) {
-        let op = this.getSOWord(this.segCS, oldIP-2);
-        if (op == 0x06CD) {
-            let actual;
-            let argA = this.getSOWord(this.segSS, this.regEBP+10) | (this.getSOWord(this.segSS, this.regEBP+12) << 16);
-            let argB = this.getSOWord(this.segSS, this.regEBP+6) | (this.getSOWord(this.segSS, this.regEBP+8) << 16);
-            let result = this.regEAX | (this.regEDX << 16);
-            let remainder = this.regEDI | (this.regESI << 16);
-            switch(this.peekIPByte()) {
-            case 0xCC:
-                if (DEBUGGER && this.dbg && this.flags.running) {
-                    this.getIPByte();
-                    this.printf("debugger halting on INT 0x06,0xCC\n");
-                    this.dbg.stopCPU();
-                    return;
-                }
-                break;
-            case 0xFB:
-                actual = (argA * argB)|0;
-                if (result != actual) {
-                    if (!COMPILED) this.printf(MESSAGE.INT, "result %#x for %#x * %#x does not match actual: %#x\n", result, argA, argB, actual);
-                }
-                break;
-            case 0xFC:
-                actual = (argA / argB)|0;
-                if (result != actual) {
-                    if (!COMPILED) this.printf(MESSAGE.INT, "result %#x for %#x / %#x does not match actual: %#x\n", result, argA, argB, actual);
-                }
-                actual = (argA % argB)|0;
-                if (remainder != actual) {
-                    if (!COMPILED) this.printf(MESSAGE.INT, "result %#x for %#x % %#x does not match actual: %#x\n", result, argA, argB, actual);
-                }
-                break;
-            }
-        }
-    }
-    if (nIDT == 0x13 && this.model <= X86.MODEL_8088) {
-        if (DEBUGGER && this.dbg && this.regEAX == 0x0201 && this.regEBX == 0x7C00 && this.segES.sel == 0) {
-            this.setShort(0x52D, 0x4442);       // on 8088 boot up, set a special "BD" boot indicator in low memory
-        }
-    }
     let addr = this.segCS.loadIDT(nIDT, nBytes);
     if (addr !== X86.ADDR_INVALID) {
         /**
@@ -567,7 +528,7 @@ X86.helpIRET = function()
          * Fortunately, X86.TSS286.PREV_TSS and X86.TSS386.PREV_TSS refer to the same TSS offset.
          * TODO: Update switchTS() to assess a cycle cost; currently, all we assess is what's shown above.
          */
-        let sel = this.getShort(addrNew + X86.TSS286.PREV_TSS);
+        let sel = this.accessSys(this.getShort, addrNew + X86.TSS286.PREV_TSS);
         this.segCS.switchTSS(sel, false);
     }
     else {
@@ -625,8 +586,20 @@ X86.helpIRET = function()
             }
         }
 
-        if (this.setCSIP(newIP, newCS, false) != null) {
+        let fSwitch = this.setCSIP(newIP, newCS, false);
+        if (fSwitch != null) {
             this.setPS(newPS, cpl);
+            /**
+             * An IRET to an outer privilege level has the same effect on DS and ES as a RETF (see helpRETF).
+             */
+            if (fSwitch) {
+                X86.zeroSeg.call(this, this.segDS);
+                X86.zeroSeg.call(this, this.segES);
+                if (I386 && this.model >= X86.MODEL_80386) {
+                    X86.zeroSeg.call(this, this.segFS);
+                    X86.zeroSeg.call(this, this.segGS);
+                }
+            }
             if (this.cIntReturn) this.checkIntReturn(this.regLIP);
         }
     }
@@ -751,8 +724,9 @@ X86.helpTrap = function(nIDT, nBytes, nCycles)
  * @param {number|null} [nError] (if omitted, no error code will be pushed)
  * @param {number} [nCycles] cycle count to pass through to helpINT(), if any
  * @param {boolean} [fHalt] (true to halt the CPU, false to not, undefined if "it depends")
+ * @param {boolean} [fReturn] (true to return after dispatching the fault instead of throwing an exception)
  */
-X86.helpFault = function(nFault, nError, nCycles, fHalt)
+X86.helpFault = function(nFault, nError, nCycles, fHalt, fReturn)
 {
     let fDispatch = false;
 
@@ -867,6 +841,13 @@ X86.helpFault = function(nFault, nError, nCycles, fHalt)
         } else {
             this.assert(nFault >= 0);
             this.opFlags |= X86.OPFLAG.FAULT;
+            /**
+             * A faulting instruction doesn't complete, so it mustn't generate a single-step trap either; otherwise,
+             * the trap would occur at the start of the fault handler (eg, a debugger tracing a faulting instruction
+             * would stop at the handler's first instruction instead of seeing the fault).  The flags pushed for the
+             * fault still have TF set, so if the handler restarts the instruction, it will be single-stepped again.
+             */
+            this.intFlags &= ~X86.INTFLAG.TRAP;
         }
 
         /**
@@ -884,8 +865,12 @@ X86.helpFault = function(nFault, nError, nCycles, fHalt)
          *
          * Fortunately, we now throw an exception that terminates the current instruction, so the above hack
          * should no longer be necessary.
+         *
+         * The exception is also what terminates the current burst (see runCPU()), which is not cheap, so callers
+         * that have nothing left to do after dispatching the fault (eg, opARPL() in V86-mode, which Windows uses
+         * as a trap thousands of times per second) can set fReturn to simply return instead.
          */
-        throw nFault;
+        if (!fReturn) throw nFault;
     }
 };
 
@@ -1053,7 +1038,7 @@ X86.zeroSeg = function(seg)
     if (seg.sel & X86.SEL.MASK) {
         if (acc == X86.DESC.ACC.TYPE.CODE_EXECONLY ||           // non-readable code segment (not allowed)
             acc == X86.DESC.ACC.TYPE.CODE_CONFORMING ||         // non-readable code segment (not allowed)
-            acc < X86.DESC.ACC.TYPE.CODE_CONFORMING && seg.dpl < this.nCPL && seg.dpl < (seg.sel & X86.SEL.RPL)) {
+            acc < X86.DESC.ACC.TYPE.CODE_CONFORMING && seg.dpl < this.nCPL) {
             seg.load(0);
         }
     }

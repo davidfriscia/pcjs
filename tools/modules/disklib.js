@@ -39,6 +39,10 @@ export default class DiskLib {
      * extension-less files (eg, EXE2BIN response files like "LOCSCR", which fail to satisfy EXE2BIN when
      * they have Unix-style line endings, and NMAKE makefiles, which actually seem to work fine with
      * with Unix-style line endings, but we may as well convert them anyway).
+     *
+     * CONFIG.SYS is also treated as a text file (see isTextFile()), but ".SYS" is not in this list,
+     * because other ".SYS" files are typically binary device drivers, which would be corrupted if they
+     * were modified on a disk and then "normalized" when written back.
      */
     static asTextFileExts = [
         ".MD",  ".ME",  ".BAS", ".BAT", ".RAT", ".ASM", ".INC", ".LRF", ".NFO", ".DIZ",
@@ -541,7 +545,10 @@ export default class DiskLib {
      */
     isTextFile(sFile)
     {
-        let sFileUC = sFile.toUpperCase();
+        let sFileUC = node.path.basename(sFile).toUpperCase();
+        if (sFileUC == "CONFIG.SYS") {
+            return true;
+        }
         if (sFileUC.indexOf('.') < 0) {
             sFileUC += '.';
         }
@@ -699,13 +706,17 @@ export default class DiskLib {
          *
          * Any other string following "--label" will be used as-is, and if no "--label" is specified at all,
          * we build a volume label from the basename of the directory.
+         *
+         * The label's date is driveInfo.dateLabel, if set (eg, by diskimage.js's --labeldate or pc.js's --sysdate),
+         * so that rebuilding a disk from the same files produces the same image; otherwise, it's the current date
+         * (or for the default label, a fixed date).
          */
-        let dateLabel;
+        let dateLabel = driveInfo.dateLabel;
         if (label == "none" || label == false) {
             label = "";
         } else if (label == "default" || label == true) {
             label = DiskInfo.PCJS_LABEL;
-            dateLabel = new Date(1989, 8, 27, 3, 0, 0);
+            dateLabel = dateLabel || new Date(1989, 8, 27, 3, 0, 0);
         }
         let diskName = node.path.basename(sDir);
         if (sDir.endsWith('/')) {
@@ -883,6 +894,16 @@ export default class DiskLib {
              * consistency across all operating systems *and* runtimes, we always sort them ourselves.
              */
             asFiles.sort();
+            /**
+             * If the drive lists the names of root entries that come first (eg, pc.js's --order), move them to
+             * the front, in that order.
+             */
+            if (!iLevel && driveInfo && driveInfo.order) {
+                for (let i = driveInfo.order.length - 1; i >= 0; i--) {
+                    let j = asFiles.indexOf(driveInfo.order[i]);
+                    if (j > 0) asFiles.unshift(asFiles.splice(j, 1)[0]);
+                }
+            }
             for (let i = 0; i < asFiles.length; i++) {
                 asFiles[i] = node.path.join(sDir, asFiles[i]);
             }
@@ -902,7 +923,7 @@ export default class DiskLib {
          *
          * By default, I prefer a hard-coded date/time, because it avoids creating different disk images every time this is run.
          */
-        if (label && (!driveInfo || driveInfo.verDOS >= 2)) {
+        if (label && !(driveInfo && driveInfo.verDOS < 2)) {
             let sPath = '/' + node.path.basename(label);
             let file = {path: sPath, name: label, attr: DiskInfo.ATTR.VOLUME, date: dateLabel || new Date(), size: 0};
             aFiles.push(file);
@@ -981,6 +1002,13 @@ export default class DiskLib {
                     if (!(stats.mode & 0o200)) {
                         file.attr |= DiskInfo.ATTR.READONLY;
                     }
+                }
+                /**
+                 * Attributes given for a file in the root (eg, with diskimage.js --attr) replace its attributes.
+                 */
+                if (!iLevel && driveInfo && driveInfo.attrs) {
+                    let attr = driveInfo.attrs[sName.toUpperCase()];
+                    if (attr !== undefined) file.attr = attr;
                 }
                 file.size = data.length;
                 file.data = data;
@@ -1549,6 +1577,9 @@ export default class DiskLib {
                     data = data.buffer;
                 } else if (Array.isArray(data)) {
                     data = new DataBuffer(data).buffer;
+                }
+                if (data == null) {
+                    data = "";          // empty files (eg, created by "COPY CON") have null contents
                 }
                 if (fCreateDir) {
                     let sDir = node.path.dirname(sFile);

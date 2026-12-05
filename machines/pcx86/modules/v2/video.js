@@ -1077,6 +1077,23 @@ export class Card extends Controller {
             this.nCyclesHorzActive = (this.nCyclesHorzPeriod * monitorSpecs.percentHorzActive / 100)|0;
             this.nCyclesVertActive = (this.nCyclesHorzPeriod * monitorSpecs.nHorzPeriodsPerFrame)|0;
             this.nCyclesVertPeriod = (this.nCyclesVertActive / (monitorSpecs.percentVertActive / 100))|0;
+            /**
+             * nCyclesVertPorch is the vertical blanking "front porch": the first part of the vertical blanking
+             * interval, after the last active horizontal period, during which the display is blanked (STATUS.RETRACE)
+             * but vertical retrace (STATUS.VRETRACE) has not yet started.  Real monitors have one, and some software
+             * (eg, Wolfenstein 3D's VL_SetScreen) waits for exactly that state (several consecutive samples of RETRACE
+             * without VRETRACE) before it will accept the vertical retrace that follows; without a porch, that state
+             * exists only during horizontal blanking, which is too short to be sampled several times in a row on a
+             * slower CPU.
+             *
+             * The porch must be carved out of the blanking interval (nCyclesVertPeriod - nCyclesVertActive), NOT the
+             * active period, because the EGA BIOS POST (C000:039E-03D0) counts the number of active-to-blanked
+             * transitions per frame and requires exactly nHorzPeriodsPerFrame of them.  Since our blanking interval
+             * is small for some monitors (eg, ~8 horizontal periods for a CGA monitor), we also cap the porch at half
+             * the blanking interval, so that VRETRACE always remains asserted for the other half.
+             */
+            let nCyclesVertBlank = this.nCyclesVertPeriod - this.nCyclesVertActive;
+            this.nCyclesVertPorch = Math.min(this.nCyclesHorzPeriod * Videox86.VERT_PORCH_LINES, nCyclesVertBlank >> 1);
             this.nCyclesVertRetrace = (data[7] || 0);
             this.nCountVertRetrace = 0;
         }
@@ -2462,6 +2479,12 @@ export default class Videox86 extends Component {
     /**
      * @type {Object.<MonitorSpecs>}
      */
+    /**
+     * The maximum number of horizontal periods, at the start of a frame's vertical blanking interval, during which
+     * the display is blanked but vertical retrace has not yet started (see nCyclesVertPorch).
+     */
+    static VERT_PORCH_LINES = 10;
+
     static monitorSpecs = {
         /**
          * NOTE: The number of horizontal periods per frame (200) is dictated by the EGA ROM BIOS at C000:03D0.
@@ -2885,6 +2908,7 @@ export default class Videox86 extends Component {
         this.sSwitches = parmsVideo['switches'];
         this.nRandomize = parmsVideo['randomize'];
         if (this.nRandomize == null) this.nRandomize = 1;
+        this.fRandomized = false;           // true while the screen still shows the random contents from reset()
 
         /**
          * powerUp() uses the default mode ONLY if ChipSet doesn't give us a default.
@@ -3023,7 +3047,7 @@ export default class Videox86 extends Component {
         this.nCellCache = 0;
         this.iCellCacheValid = 0;   // 0: invalid, 1: partially valid, 2: completely valid
         this.fShifted = false;      // set to true whenever the image has been shifted by one or more pixels
-        this.nShiftLeft = this.nShiftUp = 0;
+        this.nShiftUp = 0;
 
         /**
          * Since I've not found clear documentation on a reliable way to check whether a particular DOM element
@@ -3070,7 +3094,10 @@ export default class Videox86 extends Component {
                 return video.onFocusChange(false);
             };
             this.inputScreen.lockPointer = (sProp = WebLib.findProperty(this.inputScreen, 'requestPointerLock')) && this.inputScreen[sProp];
-            this.inputScreen.unlockPointer = (sProp = WebLib.findProperty(this.inputScreen, 'exitPointerLock')) && this.inputScreen[sProp];
+            /**
+             * Unlike requestPointerLock(), exitPointerLock() is a Document method (not an Element method).
+             */
+            this.inputScreen.unlockPointer = (sProp = WebLib.findProperty(document, 'exitPointerLock')) && document[sProp].bind(document);
             if (this.inputScreen.lockPointer) {
                 sEvent = WebLib.findProperty(document, 'on', 'pointerlockchange');
                 if (sEvent) {
@@ -3436,23 +3463,20 @@ export default class Videox86 extends Component {
                  * wide-screen monitors, which usually have an aspect ratio of 1.6 or greater.
                  *
                  * And unfortunately, none of the browsers I've tested appear to make any attempt to scale our container to
-                 * the physical screen's dimensions, so the bottom of our screen gets clipped.  To prevent that, I reduce
-                 * the width from 100% to whatever percentage will accommodate the entire height of the virtual screen.
+                 * the physical screen's dimensions, so the bottom of our screen gets clipped.  To prevent that, I limit
+                 * the width to whatever will accommodate the entire height of the virtual screen.
+                 *
+                 * That limit is expressed in "vh" units (ie, relative to the height of the full-screen viewport) rather
+                 * than calculated from screen.width and screen.height, because the viewport can be shorter than the screen
+                 * (eg, on a MacBook with a camera notch, full-screen content starts below the notch), and because rounding
+                 * a percentage up could also clip a few pixels.
                  *
                  * NOTE: Mozilla recommends both a width and a height of "100%", but all my tests suggest that using "auto"
                  * for height works equally well, so I'm sticking with it, because "auto" is also consistent with how I've
                  * implemented a responsive canvas when the browser window is being resized.
                  */
-                let sWidth = "100%";
+                let sWidth = "min(100%," + (this.cxScreen / this.cyScreen * 100) + "vh)";
                 let sHeight = "auto";
-                if (screen && screen.width && screen.height) {
-                    let aspectPhys = screen.width / screen.height;
-                    let aspectVirt = this.cxScreen / this.cyScreen;
-                    if (aspectPhys > aspectVirt) {
-                        sWidth = Math.round(aspectVirt / aspectPhys * 100) + '%';
-                    }
-                    // TODO: We may need to someday consider the case of a physical screen with an aspect ratio < 1.0....
-                }
                 if (!this.fStyleCanvasFullScreen) {
                     this.container.style.width = sWidth;
                     this.container.style.height = sHeight;
@@ -4141,6 +4165,7 @@ export default class Videox86 extends Component {
         this.nMode = null;
         this.setMode(this.nModeDefault);
 
+        this.fRandomized = false;
         if (this.cardActive.addrBuffer && this.nRandomize) {
             /**
              * On the initial power-on, we initialize the video buffer to random characters, as a way of testing
@@ -4179,6 +4204,7 @@ export default class Videox86 extends Component {
                 this.bus.setShortDirect(addrScreen, bChar | (bAttr << 8));
             }
             this.updateScreen(true);
+            this.fRandomized = true;
         }
     }
 
@@ -5685,8 +5711,12 @@ export default class Videox86 extends Component {
                         this.fOverBuffer = true;
                     }
                 }
-                this.cxScreenCell = (this.cxScreen / this.nCols) | 0;
-                this.cyScreenCell = (this.cyScreen / this.nRows) | 0;
+                /**
+                 * Screen cells can be fractional (eg, a 960-pixel VGA screen with 25 rows has 38.4-pixel rows),
+                 * so that text fills the screen instead of leaving black bands at the edges.
+                 */
+                this.cxScreenCell = this.cxScreen / this.nCols;
+                this.cyScreenCell = this.cyScreen / this.nRows;
             }
         }
 
@@ -5750,8 +5780,8 @@ export default class Videox86 extends Component {
         this.cxScreenOffset = this.cxScreen;
         this.cyScreenOffset = this.cyScreen;
 
-        let cxBorder = this.cxScreen - (this.nCols * this.cxScreenCell);
-        let cyBorder = this.cyScreen - (this.nRows * this.cyScreenCell);
+        let cxBorder = this.cxScreen - Math.round(this.nCols * this.cxScreenCell);
+        let cyBorder = this.cyScreen - Math.round(this.nRows * this.cyScreenCell);
         if (cxBorder > 0) {
             this.xScreenOffset = (cxBorder >> 1);
             this.cxScreenOffset -= cxBorder;
@@ -6102,6 +6132,13 @@ export default class Videox86 extends Component {
             this.setDimensions();
             this.invalidateCellCache();
 
+            /**
+             * Changing the video buffer above removed the cursor (iCellCursor is -1), and checkCursor() runs only
+             * when a cursor register changes, so recheck it now; otherwise, a mode set that leaves the cursor where
+             * it was (eg, at 0,0, as the BIOS does) would leave it hidden (and not blinking) until it moved.
+             */
+            this.checkCursor();
+
             if (fReset) this.updateScreen();
         }
         return true;
@@ -6264,6 +6301,8 @@ export default class Videox86 extends Component {
          */
         let xDst;
         let yDst;
+        let cxDst;
+        let cyDst;
         let iFgnd = bAttr & 0x0f;
         let iBgnd = (bAttr >> 4) & 0x0f;
         if (font.aColorMap) {
@@ -6286,10 +6325,16 @@ export default class Videox86 extends Component {
             context.fillStyle = font.aCSSColors[iBgnd];
             context.fillRect(xDst, yDst, font.cxCell, font.cyCell);
         } else {
-            xDst = col * this.cxScreenCell + this.xScreenOffset;
-            yDst = row * this.cyScreenCell + this.yScreenOffset;
+            /**
+             * Since screen cells can be fractional, round each cell's edges, so that neighboring cells
+             * neither overlap nor leave gaps (and nothing is drawn at subpixel positions).
+             */
+            xDst = Math.round(col * this.cxScreenCell) + this.xScreenOffset;
+            yDst = Math.round(row * this.cyScreenCell) + this.yScreenOffset;
+            cxDst = Math.round((col + 1) * this.cxScreenCell) + this.xScreenOffset - xDst;
+            cyDst = Math.round((row + 1) * this.cyScreenCell) + this.yScreenOffset - yDst;
             this.contextScreen.fillStyle = font.aCSSColors[iBgnd];
-            this.contextScreen.fillRect(xDst, yDst, this.cxScreenCell, this.cyScreenCell);
+            this.contextScreen.fillRect(xDst, yDst, cxDst, cyDst);
         }
 
         if (MAXDEBUG) this.printf(MESSAGE.VIDEO + MESSAGE.BUFFER, "updateCharBgnd(%d,%d,%d): filled %d,%d\n", col, row, bChar, xDst, yDst);
@@ -6306,7 +6351,7 @@ export default class Videox86 extends Component {
             if (context) {
                 context.drawImage(font.aCanvas[iFgnd], xSrcFgnd, ySrcFgnd, font.cxCell, font.cyCell, xDst, yDst, font.cxCell, font.cyCell);
             } else {
-                this.contextScreen.drawImage(font.aCanvas[iFgnd], xSrcFgnd, ySrcFgnd, font.cxCell, font.cyCell, xDst, yDst, this.cxScreenCell, this.cyScreenCell);
+                this.contextScreen.drawImage(font.aCanvas[iFgnd], xSrcFgnd, ySrcFgnd, font.cxCell, font.cyCell, xDst, yDst, cxDst, cyDst);
             }
         }
 
@@ -6398,6 +6443,40 @@ export default class Videox86 extends Component {
     }
 
     /**
+     * blankScreen()
+     *
+     * Fills the screen with black, for a VGA whose screen has been turned off (see outSEQData()).
+     *
+     * @this {Videox86}
+     */
+    blankScreen()
+    {
+        if (this.contextScreen) {
+            this.contextScreen.fillStyle = "black";
+            this.contextScreen.fillRect(0, 0, this.cxScreen, this.cyScreen);
+        }
+    }
+
+    /**
+     * clearRandomized()
+     *
+     * Blanks the screen if it still shows the random contents from reset(), on the first write to a mode register
+     * (MDA or CGA) or the ATC index register (EGA or VGA), which is how a ROM BIOS typically disables video first
+     * (eg, the PC AT BIOS at POST checkpoint 01, long before it sets a video mode, after sizing and clearing all of
+     * memory).  A real adapter displays nothing while video is disabled, but updateScreen() simply stops updating,
+     * leaving the random characters on the screen until the BIOS sets a mode.
+     *
+     * @this {Videox86}
+     */
+    clearRandomized()
+    {
+        if (this.fRandomized) {
+            this.fRandomized = false;
+            this.blankScreen();
+        }
+    }
+
+    /**
      * updateScreen(fForce)
      *
      * Propagates the video buffer to the cell cache and updates the screen with any changes.  Forced updates
@@ -6446,6 +6525,19 @@ export default class Videox86 extends Component {
              * better safe than sorry.
              */
             if (this.aCellCache === undefined) return false;
+        }
+
+        /**
+         * While a VGA's screen is off (see outSEQData()), nothing is drawn, not even by a forced update, which
+         * has only reset the cell cache, so that everything is redrawn once the screen is on again.  The same
+         * goes for a forced update while its video signal is disabled (INDX_PAL_ENABLE is clear), which the VGA
+         * BIOS arranges for the whole of a mode set: it writes the Sequencer's registers from its tables while
+         * the card's memory still holds the previous mode's data (or with the "don't clear" bit, whatever the
+         * caller left there), and the screen would show that data in the new mode until the BIOS (or the caller)
+         * replaced it.
+         */
+        if (card === this.cardEGA && card.nCard == Videox86.CARD.VGA) {
+            if ((card.regSEQData[Card.SEQ.CLKMODE.INDX] & Card.SEQ.CLKMODE.SCREEN_OFF) || !fEnabled) return false;
         }
 
         /**
@@ -6787,7 +6879,19 @@ export default class Videox86 extends Component {
             let cxBuffer = this.cxBuffer;
             let cyBuffer = this.cyBuffer;
             if (this.fOverBuffer) {
-                let xShift = this.nShiftLeft;
+                /**
+                 * The PEL Panning register's meaning depends on the character width, which may change after the
+                 * register does (eg, when the BIOS sets a mode), so we interpret the register here: with 9-dot
+                 * characters, 8 means no shift and 0-7 mean 1-8 pixels; with 8-dot characters, 0-7 mean 0-7 pixels
+                 * (and the EGA BIOS uses 8 for no shift, too).  It's read here, rather than when it's written, since
+                 * a write before the screen was over-buffered (eg, the BIOS's first mode set) would be missed.
+                 */
+                let xShift = card.regATCData[Card.ATC.HPAN.INDX] & Card.ATC.HPAN.SHIFT_LEFT;
+                if (font.cxChar == 9) {
+                    xShift = (xShift < 8)? xShift + 1 : 0;
+                } else {
+                    xShift &= 7;
+                }
                 let yShift = this.nShiftUp;
                 if (this.fDoubleFont) {
                     xShift <<= 1;
@@ -7142,10 +7246,23 @@ export default class Videox86 extends Component {
             card.nCyclesVertRetrace = nCycles;
             nCyclesElapsed = 0;
         }
-        nCyclesElapsed -= card.nCyclesVertPeriod - card.nCyclesVertActive;
+        /**
+         * Each frame (ie, each nCyclesVertPeriod, starting when startVerticalRetrace() fires) consists of:
+         *
+         *      1) vertical retrace (VRETRACE and RETRACE), for the blanking interval minus the porch
+         *      2) nHorzPeriodsPerFrame active horizontal periods, each ending with horizontal retrace (RETRACE)
+         *      3) the vertical blanking "front porch" (RETRACE only; see nCyclesVertPorch)
+         *
+         * so that the porch immediately precedes the next vertical retrace, as on a real monitor.
+         */
+        nCyclesElapsed -= card.nCyclesVertPeriod - card.nCyclesVertActive - card.nCyclesVertPorch;
         if (nCyclesElapsed < 0) {
             b |= Card.CGA.STATUS.VRETRACE | Card.CGA.STATUS.RETRACE;
-        } else {
+        }
+        else if (nCyclesElapsed >= card.nCyclesVertActive) {
+            b |= Card.CGA.STATUS.RETRACE;               // vertical blanking (front porch; see nCyclesVertPorch)
+        }
+        else {
             let nCyclesHorzRemain = nCyclesElapsed % card.nCyclesHorzPeriod;
             if (nCyclesHorzRemain > card.nCyclesHorzActive) {
                 b |= Card.CGA.STATUS.RETRACE;
@@ -7316,6 +7433,7 @@ export default class Videox86 extends Component {
         let card = this.cardEGA;
         let fPalEnabled = (card.regATCIndx & Card.ATC.INDX_PAL_ENABLE);
         if (!card.fATCData) {
+            this.clearRandomized();
             card.regATCIndx = bOut;
             this.printIO(port, bOut, addrFrom, "ATC.INDX");
             card.fATCData = true;
@@ -7368,12 +7486,11 @@ export default class Videox86 extends Component {
                     card.regATCData[iReg] = bOut;
                     if (iReg == Card.ATC.HPAN.INDX) {
                         if (this.fOverBuffer) {
-                            this.fShifted = true;
                             /**
-                             * TODO: The SHIFT_LEFT value apparently has a slightly different interpretation in
-                             * monochrome mode (ie, when font.cxChar == 9, 8 means no shift and 0-7 means 1-8 shifts).
+                             * updateScreenText() interprets the register itself, since its meaning depends on the
+                             * character width (eg, with 9-dot characters, 8 means no shift and 0-7 mean 1-8 pixels).
                              */
-                            this.nShiftLeft = bOut & Card.ATC.HPAN.SHIFT_LEFT;
+                            this.fShifted = true;
                         }
                     }
                     else if (iReg != Card.ATC.OVERSCAN.INDX) {
@@ -7544,6 +7661,7 @@ export default class Videox86 extends Component {
      */
     outSEQData(port, bOut, addrFrom)
     {
+        let bPrev = this.cardEGA.regSEQData[this.cardEGA.regSEQIndx];
         if (Videox86.TRAPALL || this.cardEGA.regSEQData[this.cardEGA.regSEQIndx] !== bOut) {
             if (!addrFrom || this.messageEnabled()) {
                 this.printIO(Card.SEQ.DATA.PORT, bOut, addrFrom, "SEQ." + this.cardEGA.asSEQRegs[this.cardEGA.regSEQIndx], undefined, true);
@@ -7554,6 +7672,24 @@ export default class Videox86 extends Component {
         let nFontSelect;
 
         switch(this.cardEGA.regSEQIndx) {
+
+        case Card.SEQ.CLKMODE.INDX:
+            /**
+             * A VGA's SCREEN_OFF bit blanks the display (the card still generates sync signals), which software uses
+             * to hide whatever the display would otherwise show while it changes the card's state (eg, while it saves
+             * or restores all four planes with the registers set for plain 64K planes); updateScreen() draws nothing
+             * while the bit is set, and when it's cleared, the next periodic update redraws everything.  We don't
+             * redraw immediately, because the VGA BIOS also turns the screen on at the end of a mode set, and the
+             * caller may turn it off again before there's anything worth displaying.
+             */
+            if (this.cardEGA.nCard == Videox86.CARD.VGA && ((bPrev ^ bOut) & Card.SEQ.CLKMODE.SCREEN_OFF)) {
+                if (bOut & Card.SEQ.CLKMODE.SCREEN_OFF) {
+                    this.blankScreen();
+                } else {
+                    this.initCellCache();
+                }
+            }
+            break;
 
         case Card.SEQ.MAPMASK.INDX:
             this.cardEGA.nSeqMapMask = Videox86.aEGAByteToDW[bOut & Card.SEQ.MAPMASK.MAPS];
@@ -7662,6 +7798,29 @@ export default class Videox86 extends Component {
         let b = this.cardEGA.regDACState;
         if (!addrFrom || this.messageEnabled()) {
             this.printIO(Card.DAC.STATE.PORT, undefined, addrFrom, "DAC.STATE", b, true);
+        }
+        return b;
+    }
+
+    /**
+     * inDACWrite(port, addrFrom)
+     *
+     * The DAC's address register is readable on a VGA: it's the next color to write, or while the DAC is
+     * reading, the next color after the one being read (the DAC reads a color as soon as its address is set).
+     *
+     * @this {Videox86}
+     * @param {number} port (0x3C8)
+     * @param {number} [addrFrom] (not defined whenever the Debugger tries to read the specified port)
+     * @returns {number}
+     */
+    inDACWrite(port, addrFrom)
+    {
+        let b = this.cardEGA.regDACAddr;
+        if (this.cardEGA.regDACState == Card.DAC.STATE.MODE_READ) {
+            b = (b + 1) & (Card.DAC.TOTAL_REGS-1);
+        }
+        if (!addrFrom || this.messageEnabled()) {
+            this.printIO(Card.DAC.ADDR.PORT_WRITE, undefined, addrFrom, "DAC.WRITE", b, true);
         }
         return b;
     }
@@ -8236,6 +8395,7 @@ export default class Videox86 extends Component {
      */
     outCardMode(card, bOut, addrFrom)
     {
+        this.clearRandomized();
         this.printIO(card.port + 4, bOut, addrFrom, "MODE");
         if ((card.regMode ^ bOut) & Card.MDA.MODE.BLINK_ENABLE) {
             card.video.iCellCacheValid = 0;
@@ -8654,6 +8814,7 @@ export default class Videox86 extends Component {
         0x3C3: Videox86.prototype.inVGAEnable,
         0x3C6: Videox86.prototype.inDACMask,
         0x3C7: Videox86.prototype.inDACState,
+        0x3C8: Videox86.prototype.inDACWrite,
         0x3C9: Videox86.prototype.inDACData,
         0x3CA: Videox86.prototype.inVGAFeat,
         0x3CC: Videox86.prototype.inVGAMisc

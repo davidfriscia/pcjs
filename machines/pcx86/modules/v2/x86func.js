@@ -872,9 +872,11 @@ X86.fnIMUL8 = function(dst, src)
 {
     /**
      * NOTE: getIPDisp() already sign-extends the dst parameter, so fnIMULrw() needlessly sign-extends it again;
-     * a small price to pay for a common function.
+     * a small price to pay for a common function.  With a 32-bit operand size, the product must be 32 bits, not
+     * 16 (eg, OS/2 2.0's IMUL EAX,EAX,1Ch, which indexes its page frame table, fails above 9Mb of memory).
      */
-    let result = X86.fnIMULrw.call(this, this.getIPDisp(), src);
+    let disp = this.getIPDisp();
+    let result = (this.sizeData == 2? X86.fnIMULrw : X86.fnIMULrd).call(this, disp, src);
 
     /**
      * NOTE: The above function already accounted for the 80386 cycle count, so we are simply accounting for the
@@ -1316,10 +1318,13 @@ X86.fnLFS = function(dst, src)
 X86.fnLGDT = function(dst, src)
 {
     /**
-     * TODO: Consider swapping out this function whenever setProtMode() changes the mode to V86-mode.
+     * NOTE: The following code shouldn't need to also test X86.PS.VM, because V86-mode is CPL 3 (and LGDT and
+     * LIDT cause a GP fault there, not an invalid opcode fault).
      */
-    if (this.regEA === X86.ADDR_INVALID || I386 && (this.regPS & X86.PS.VM)) {
+    if (this.regEA === X86.ADDR_INVALID) {
         X86.opInvalid.call(this);
+    } else if (this.nCPL) {
+        X86.helpFault.call(this, X86.EXCEPTION.GP_FAULT, 0);
     } else {
         /**
          * Hopefully it won't hurt to always fetch a 32-bit base address (even on an 80286), which we then
@@ -1378,10 +1383,13 @@ X86.fnLGS = function(dst, src)
 X86.fnLIDT = function(dst, src)
 {
     /**
-     * TODO: Consider swapping out this function whenever setProtMode() changes the mode to V86-mode.
+     * NOTE: The following code shouldn't need to also test X86.PS.VM, because V86-mode is CPL 3 (and LGDT and
+     * LIDT cause a GP fault there, not an invalid opcode fault).
      */
-    if (this.regEA === X86.ADDR_INVALID || I386 && (this.regPS & X86.PS.VM)) {
+    if (this.regEA === X86.ADDR_INVALID) {
         X86.opInvalid.call(this);
+    } else if (this.nCPL) {
+        X86.helpFault.call(this, X86.EXCEPTION.GP_FAULT, 0);
     } else {
         /**
          * Hopefully it won't hurt to always fetch a 32-bit base address (even on an 80286), which we then
@@ -1431,10 +1439,11 @@ X86.fnLLDT = function(dst, src)
 X86.fnLMSW = function(dst, src)
 {
     /**
-     * TODO: Consider swapping out this function whenever setProtMode() changes the mode to V86-mode.
+     * NOTE: The following code shouldn't need to also test X86.PS.VM, because V86-mode is CPL 3 (and LMSW
+     * causes a GP fault there, not an invalid opcode fault).
      */
-    if (I386 && (this.regPS & X86.PS.VM)) {
-        X86.opInvalid.call(this);
+    if (this.nCPL) {
+        X86.helpFault.call(this, X86.EXCEPTION.GP_FAULT, 0);
     } else {
         this.setMSW(dst);
         this.nStepCycles -= (this.regEA === X86.ADDR_INVALID? 3 : 6);
@@ -1461,10 +1470,11 @@ X86.fnLSL = function(dst, src)
      * Currently, segVER.load() will return an error only if the selector is beyond the bounds of the
      * descriptor table or the descriptor is not for a segment.
      *
-     * TODO: LSL is explicitly documented as ALSO requiring a non-null selector, so we check X86.SEL.MASK;
-     * are there any other instructions that were, um, less explicit but also require a non-null selector?
+     * LSL is explicitly documented as ALSO requiring a non-null selector.  The null selector is index
+     * zero in the GDT (TI clear); an LDT selector with index zero (TI set) is NOT null, so we include
+     * SEL.LDT in the mask (as the CODE and STACK cases of loadDesc8 make the same GDT-only distinction).
      */
-    if ((src & X86.SEL.MASK) && this.segVER.load(src) !== X86.ADDR_INVALID) {
+    if ((src & (X86.SEL.MASK | X86.SEL.LDT)) && this.segVER.load(src) !== X86.ADDR_INVALID) {
         let fConforming = ((this.segVER.acc & X86.DESC.ACC.TYPE.CODE_CONFORMING) == X86.DESC.ACC.TYPE.CODE_CONFORMING);
         if ((fConforming || this.segVER.dpl >= this.nCPL) && this.segVER.dpl >= (src & X86.SEL.RPL)) {
             this.setZF();
@@ -1736,7 +1746,11 @@ X86.fnMULb = function(dst, src)
         this.clearCF(); this.clearOF();
     }
     if (this.model <= X86.MODEL_8088) {
-        this.clearZF();         // differentiate ourselves from a NEC V20
+        /**
+         * An 8088 sets ZF from the high half of the product (a NEC V20 leaves ZF unchanged), and the IBM PC's
+         * 10/27/82 ROM BIOS relies on that to skip filling I/O channel RAM when there isn't any.
+         */
+        if (this.regMDLo & 0xff00) this.clearZF(); else this.setZF();
     }
     this.fMDSet = true;
     this.nStepCycles -= (this.regEA === X86.ADDR_INVALID? this.cycleCounts.nOpCyclesMulBR : this.cycleCounts.nOpCyclesMulBM);
@@ -1818,7 +1832,7 @@ X86.fnMULw = function(dst, src)
         this.clearCF(); this.clearOF();
     }
     if (this.model <= X86.MODEL_8088) {
-        this.clearZF();         // differentiate ourselves from a NEC V20
+        if (this.regMDHi) this.clearZF(); else this.setZF();    // see fnMULb()
     }
     this.fMDSet = true;
     this.nStepCycles -= (this.regEA === X86.ADDR_INVALID? this.cycleCounts.nOpCyclesMulWR : this.cycleCounts.nOpCyclesMulWM);

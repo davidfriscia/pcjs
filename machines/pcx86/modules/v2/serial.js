@@ -33,6 +33,7 @@ import { APPCLASS, RS232 } from "./defines.js";
  * @property {number} nIRQ
  * @property {string|null} consoleBuffer
  * @property {HTMLTextAreaElement} controlBuffer (DOM element bound to the port for rudimentary output; see transmitByte())
+ * @property {number} maxBuffer (maximum number of characters in controlBuffer, or 0 for no limit)
  * @unrestricted (allows the class to define properties, both dot and named, outside of the constructor)
  */
 export default class SerialPort extends Component {
@@ -67,6 +68,12 @@ export default class SerialPort extends Component {
     static DLL = {REG: 0};          // Divisor Latch LSB (only when SerialPort.LCR.DLAB is set)
     static THR = {REG: 0};          // Transmitter Holding Register (write)
     static DL_DEFAULT = 0x180;      // we select an arbitrary default Divisor Latch equivalent to 300 baud
+
+    /**
+     * The number of bytes a connected machine can have waiting before transmitData() holds our transmitter.  A VT100
+     * sends XOFF when it has room for 32 more bytes, so this leaves about half of them for the XOFF to take effect.
+     */
+    static PEER_MAX = 16;
 
     /**
      * Receiver Buffer Register (RBR.REG, offset 0; eg, 0x3F8 or 0x2F8) on read, Transmitter Holding Register on write
@@ -289,11 +296,24 @@ export default class SerialPort extends Component {
          */
         this.tabSize = +parms['tabSize'] || 0;
         this.charBOL = +parms['charBOL'] || 0;
+
+        /**
+         * If 'maxBuffer' is set, then controlBuffer is limited to that many characters; whenever output would
+         * exceed it, the oldest lines are discarded, so that a long-running terminal doesn't slow down as its
+         * text grows.
+         */
+        this.maxBuffer = +parms['maxBuffer'] || 0;
         this.charPrev = 0;
         this.iLogicalCol = 0;
 
         this.bMSRInit = SerialPort.MSR.CTS | SerialPort.MSR.DSR;
+        this.fTHRInt = false;
         this.fNullModem = true;
+        /**
+         * fReceiveReady is set whenever the next received byte may be clocked into the receiver: initially, and
+         * then one character time (at the current baud rate) after the previous byte (see advanceRBR()).
+         */
+        this.fReceiveReady = true;
 
         /**
          * Normally, any HTML controls defined within the scope of the component's XML element are *implicitly*
@@ -334,8 +354,9 @@ export default class SerialPort extends Component {
          * No connection until initConnection() is called.
          */
         this.sDataReceived = "";
-        this.connection = this.sendData = this.updateStatus = null;
+        this.connection = this.sendData = this.updateStatus = this.sendBreak = this.getPeerCount = null;
         this.fAutoFlow = false;
+        this.fFocusPending = false;
 
         /**
          * Export all functions required by bindConnection() or initConnection(), whichever is required.
@@ -344,7 +365,8 @@ export default class SerialPort extends Component {
             'bind': this.bindConnection,
             'connect': this.initConnection,
             'receiveData': this.receiveData,
-            'receiveStatus': this.receiveStatus
+            'receiveStatus': this.receiveStatus,
+            'receiveBreak': this.receiveBreak
         };
     }
 
@@ -493,6 +515,7 @@ export default class SerialPort extends Component {
 
             let serial = this;
             this.timerReceiveNext = this.cpu.addTimer(this.id + ".receive", function receiveDataTimer() {
+                serial.fReceiveReady = true;
                 serial.receiveData();
             });
             this.timerTransmitNext = this.cpu.addTimer(this.id + ".transmit", function transmitDataTimer() {
@@ -510,8 +533,8 @@ export default class SerialPort extends Component {
     /**
      * initConnection(fNullModem)
      *
-     * If a machine 'connection' parameter exists of the form "{sourcePort}->{targetMachine}.{targetPort}",
-     * and "{sourcePort}" matches our idComponent, then look for a component with id "{targetMachine}.{targetPort}".
+     * If the machine 'connection' parameter has an entry for us (see findConnection()), then look for a component
+     * with id "{targetMachine}.{targetPort}".
      *
      * If the target component is found, then verify that it has exported functions with the following names:
      *
@@ -532,35 +555,77 @@ export default class SerialPort extends Component {
     initConnection(fNullModem)
     {
         if (!this.connection) {
-            let sConnection = this.cmp.getMachineParm('connection');
-            if (sConnection) {
-                let asParts = sConnection.split('->');
-                if (asParts.length == 2) {
-                    let sSourceID = StrLib.trim(asParts[0]);
-                    if (sSourceID != this.idComponent) return;  // this connection string is intended for another instance
-                    let sTargetID = StrLib.trim(asParts[1]);
-                    this.connection = Component.getComponentByID(sTargetID, false);
-                    if (this.connection) {
-                        let exports = this.connection['exports'];
-                        if (exports) {
-                            let fnConnect = /** @function */ (exports['connect']);
-                            if (fnConnect) fnConnect.call(this.connection, this.fNullModem);
-                            this.sendData = exports['receiveData'];
-                            if (this.sendData) {
-                                this.fNullModem = fNullModem;
-                                this.updateStatus = exports['receiveStatus'];
-                                this.printf(MESSAGE.STATUS, "Connected %s.%s to %s\n", this.idMachine, sSourceID, sTargetID);
-                                return;
-                            }
+            let sTargetID = this.findConnection();
+            if (sTargetID) {
+                this.connection = Component.getComponentByID(sTargetID, false);
+                if (this.connection) {
+                    let exports = this.connection['exports'];
+                    if (exports) {
+                        let fnConnect = /** @function */ (exports['connect']);
+                        if (fnConnect) fnConnect.call(this.connection, this.fNullModem);
+                        this.sendData = exports['receiveData'];
+                        if (this.sendData) {
+                            this.fNullModem = fNullModem;
+                            this.updateStatus = exports['receiveStatus'];
+                            this.sendBreak = exports['receiveBreak'] || null;
+                            this.getPeerCount = exports['getReceiveCount'] || null;
+                            this.printf(MESSAGE.STATUS, "Connected %s.%s to %s\n", this.idMachine, this.idComponent, sTargetID);
+                            if (this.fFocusPending) this.setFocus(false);
+                            return;
                         }
                     }
                 }
                 /**
                  * Changed from NOTICE to STATUS because sometimes a connection fails simply because one of us is a laggard.
                  */
-                this.printf(MESSAGE.STATUS, "Unable to establish connection: %s\n", sConnection);
+                this.printf(MESSAGE.STATUS, "Unable to establish connection: %s->%s\n", this.idComponent, sTargetID);
             }
         }
+    }
+
+    /**
+     * findConnection()
+     *
+     * The machine 'connection' parameter is a comma-separated list of "{sourcePort}->{targetMachine}.{targetPort}"
+     * entries (eg, "com1->vt100.serialPort,com2->vt100b.serialPort"), so that each serial port can be connected to
+     * a different machine.
+     *
+     * @this {SerialPort}
+     * @returns {string|null} the target ID ("{targetMachine}.{targetPort}") of the entry for this port, if any
+     */
+    findConnection()
+    {
+        let sConnection = this.cmp.getMachineParm('connection');
+        if (sConnection) {
+            for (let sEntry of sConnection.split(',')) {
+                let asParts = sEntry.split('->');
+                if (asParts.length == 2 && StrLib.trim(asParts[0]) == this.idComponent) {
+                    return StrLib.trim(asParts[1]);
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * setFocus(fScroll)
+     *
+     * Gives focus to the connected machine (eg, a VT100 terminal), if it exports a 'focus' function; Computer's
+     * updateFocus() calls this when the machine has no video.  If there's no connection yet, initConnection() calls
+     * this again once there is.
+     *
+     * @this {SerialPort}
+     * @param {boolean} [fScroll]
+     * @returns {boolean} true if this port has a connection (or will have one, when its target is ready)
+     */
+    setFocus(fScroll)
+    {
+        if (!this.findConnection()) return false;
+        let exports = this.connection && this.connection['exports'];
+        let fnFocus = exports && /** @function */ (exports['focus']);
+        if (fnFocus) fnFocus.call(this.connection, fScroll);
+        this.fFocusPending = !this.connection;
+        return true;
     }
 
     /**
@@ -682,6 +747,13 @@ export default class SerialPort extends Component {
         this.bLSR = data[i++];
         this.bMSR = data[i++];
         this.abReceive = data[i];
+        /**
+         * fTHRInt latches the "transmitter holding register empty" interrupt condition, like a real 8250: it's set
+         * when the THR becomes empty (or when that interrupt is enabled while the THR is empty), and cleared by a THR
+         * write or by an IIR read that reports it; it's derived from the IIR here, so saved states remain compatible.
+         */
+        this.fTHRInt = (this.bIIR & (SerialPort.IIR.NO_INT | SerialPort.IIR.INT_BITS)) == SerialPort.IIR.INT_THR;
+        this.fReceiveReady = true;
         return true;
     }
 
@@ -711,18 +783,40 @@ export default class SerialPort extends Component {
     /**
      * getBaudTimeout()
      *
-     * The 16-bit Divisor Latch is stored in wDL.  If we take the frequency value 1843200 and divide it by wDL*128,
-     * we get the maximum number of bytes per second that the SerialPort interface should generate.  For example,
-     * if a baud rate of 1200 is being used, the divisor will be 0x60 (96), so we calculate 1843200/(96*128) = 150,
-     * which means there should be a 1000ms/150 or 6.667ms delay between bytes delivered.
+     * The 16-bit Divisor Latch is stored in wDL.  The 8250 divides its 1.8432Mhz clock by wDL*16 to get the baud
+     * rate (bits per second), and every byte (character) on the line includes a start bit, 5-8 data bits, an
+     * optional parity bit, and 1, 1.5, or 2 stop bits (see the LCR).  For example, at 9600 baud (wDL = 12) with
+     * 8 data bits, no parity, and 1 stop bit, that's 10 bits per byte, or 960 bytes per second, which means there
+     * should be a 1000ms/960 or 1.042ms delay between bytes.
+     *
+     * NOTE: The result is NOT truncated to an integer, because at higher baud rates (eg, 9600), the delay is
+     * barely more than 1ms, and setTimer() treats 0ms as no delay at all; that used to remove all pacing (other
+     * than the speed of the emulated CPU), so increasing the machine's speed would increase the serial data rate.
      *
      * @this {SerialPort}
      * @returns {number} (number of milliseconds per byte)
      */
     getBaudTimeout()
     {
-        let nBytesPerSecond = 1843200 / ((this.wDL || 1) << 7);
-        return (1000 / nBytesPerSecond)|0;
+        let nDataBits = 5 + (this.bLCR & SerialPort.LCR.DATA_8BITS);
+        let nStopBits = (this.bLCR & SerialPort.LCR.STOP_BITS)? (nDataBits == 5? 1.5 : 2) : 1;
+        let nBits = 1 + nDataBits + ((this.bLCR & SerialPort.LCR.PARITY_BIT)? 1 : 0) + nStopBits;
+        let nBytesPerSecond = 1843200 / (((this.wDL || 1) << 4) * nBits);
+        return 1000 / nBytesPerSecond;
+    }
+
+    /**
+     * getReceiveCount()
+     *
+     * Returns the number of bytes waiting to be received (ie, not yet clocked into the receiver); a serial
+     * mouse uses this to avoid sending more packets than the port's baud rate can deliver.
+     *
+     * @this {SerialPort}
+     * @returns {number}
+     */
+    getReceiveCount()
+    {
+        return this.abReceive.length;
     }
 
     /**
@@ -771,6 +865,24 @@ export default class SerialPort extends Component {
     }
 
     /**
+     * receiveBreak(fBreak)
+     *
+     * Called when the connected machine starts (or stops) sending a BREAK.  Like a real 8250, we set the "Break
+     * Interrupt" bit when a BREAK begins, which reading the LSR clears, along with any line status interrupt.  However,
+     * we don't also load a zero character into the RBR, as a real 8250 does, since it's not useful data.
+     *
+     * @this {SerialPort}
+     * @param {boolean} fBreak
+     */
+    receiveBreak(fBreak)
+    {
+        if (fBreak && !(this.bLSR & SerialPort.LSR.BI)) {
+            this.bLSR |= SerialPort.LSR.BI;
+            this.updateIIR();
+        }
+    }
+
+    /**
      * receiveStatus(pins)
      *
      * NOTE: Prior to the addition of this interface, the CTS and DSR bits were initialized set and remained set
@@ -784,12 +896,15 @@ export default class SerialPort extends Component {
     {
         let bMSROld = this.bMSR;
         this.bMSR &= ~(SerialPort.MSR.CTS | SerialPort.MSR.DSR);
-        if (pins & RS232.CTS.MASK) {
-            this.bMSR |= SerialPort.MSR.CTS | SerialPort.MSR.DCTS;
-        }
-        if (pins & RS232.DSR.MASK) {
-            this.bMSR |= SerialPort.MSR.DSR | SerialPort.MSR.DDSR;
-        }
+        if (pins & RS232.CTS.MASK) this.bMSR |= SerialPort.MSR.CTS;
+        if (pins & RS232.DSR.MASK) this.bMSR |= SerialPort.MSR.DSR;
+        /**
+         * Like a real 8250, set the "delta" bits whenever CTS or DSR changes in EITHER direction, so that
+         * software using RTS/CTS flow control is notified (via an MSR interrupt) when CTS drops, too.
+         */
+        let bDelta = this.bMSR ^ bMSROld;
+        if (bDelta & SerialPort.MSR.CTS) this.bMSR |= SerialPort.MSR.DCTS;
+        if (bDelta & SerialPort.MSR.DSR) this.bMSR |= SerialPort.MSR.DDSR;
         if (bMSROld != this.bMSR) this.updateIIR();
     }
 
@@ -800,11 +915,17 @@ export default class SerialPort extends Component {
      */
     advanceRBR()
     {
-        if (this.abReceive.length > 0 && !(this.bLSR & SerialPort.LSR.DR)) {
+        if (this.abReceive.length > 0 && !(this.bLSR & SerialPort.LSR.DR) && this.fReceiveReady) {
             if (!this.fAutoFlow || (this.bMCR & SerialPort.MCR.RTS)) {
                 this.bRBR = this.abReceive.shift();
                 this.bLSR |= SerialPort.LSR.DR;
-                if (this.abReceive.length && this.cpu) {
+                /**
+                 * The next byte can't arrive until one character time later, even if the program reads this
+                 * one sooner (otherwise, for example, a 1200 baud serial mouse could deliver packets as fast as
+                 * the browser reports mouse movements).
+                 */
+                if (this.cpu) {
+                    this.fReceiveReady = false;
                     this.cpu.setTimer(this.timerReceiveNext, this.getBaudTimeout());
                 }
             }
@@ -856,10 +977,12 @@ export default class SerialPort extends Component {
     {
         let b = this.bIIR;
         /**
-         * Reading the IIR is supposed to clear the INT_THR condition (as is another write to the THR).
+         * Reading the IIR is supposed to clear the INT_THR condition (as is another write to the THR), and then
+         * the IIR reflects the next pending interrupt condition, if any (eg, a modem status change).
          */
         if (b == SerialPort.IIR.INT_THR) {
-            this.bIIR = SerialPort.IIR.NO_INT;
+            this.fTHRInt = false;
+            this.updateIIR();
         }
         this.printIO(port, undefined, addrFrom, "IIR", b);
         return b;
@@ -906,6 +1029,14 @@ export default class SerialPort extends Component {
     inLSR(port, addrFrom)
     {
         let b = this.bLSR;
+        /**
+         * Reading the LSR clears the error bits (and therefore any line status interrupt).
+         */
+        let bErrors = SerialPort.LSR.OE | SerialPort.LSR.PE | SerialPort.LSR.FE | SerialPort.LSR.BI;
+        if (b & bErrors) {
+            this.bLSR &= ~bErrors;
+            this.updateIIR();
+        }
         this.printIO(port, undefined, addrFrom, "LSR", b);
         return b;
     }
@@ -943,6 +1074,7 @@ export default class SerialPort extends Component {
         } else {
             this.bTHR = bOut;
             this.bLSR &= ~(SerialPort.LSR.THRE | SerialPort.LSR.TSRE);
+            this.fTHRInt = false;
             /**
              * If transmitByte() returned success, we used to immediately re-set the transmitter empty bits:
              *
@@ -979,6 +1111,12 @@ export default class SerialPort extends Component {
         if (this.bLCR & SerialPort.LCR.DLAB) {
             this.wDL = (this.wDL & 0xff) | (bOut << 8);
         } else {
+            /**
+             * Enabling the THR interrupt while the THR is already empty sets the (latched) THR interrupt condition.
+             */
+            if ((bOut & ~this.bIER & SerialPort.IER.THR_EMPTY) && (this.bLSR & SerialPort.LSR.THRE)) {
+                this.fTHRInt = true;
+            }
             this.bIER = bOut;
         }
     }
@@ -994,6 +1132,12 @@ export default class SerialPort extends Component {
     outLCR(port, bOut, addrFrom)
     {
         this.printIO(port, bOut, addrFrom, "LCR");
+        /**
+         * Whenever the BREAK bit changes, notify any connected machine.
+         */
+        if (this.sendBreak && ((bOut ^ this.bLCR) & SerialPort.LCR.BREAK)) {
+            this.sendBreak.call(this.connection, !!(bOut & SerialPort.LCR.BREAK));
+        }
         this.bLCR = bOut;
     }
 
@@ -1041,12 +1185,15 @@ export default class SerialPort extends Component {
     {
         let bIIR = -1;
         /**
-         * We check all the interrupt conditions in priority order.  TODO: Add INT_LSR.
+         * We check all the interrupt conditions in priority order (currently, BI is the only LSR error we generate).
          */
-        if ((this.bLSR & SerialPort.LSR.DR) && (this.bIER & SerialPort.IER.RBR_AVAIL)) {
+        if ((this.bLSR & (SerialPort.LSR.OE | SerialPort.LSR.PE | SerialPort.LSR.FE | SerialPort.LSR.BI)) && (this.bIER & SerialPort.IER.LSR_DELTA)) {
+            bIIR = SerialPort.IIR.INT_LSR;
+        }
+        else if ((this.bLSR & SerialPort.LSR.DR) && (this.bIER & SerialPort.IER.RBR_AVAIL)) {
             bIIR = SerialPort.IIR.INT_RBR;
         }
-        else if ((this.bLSR & SerialPort.LSR.THRE) && (this.bIER & SerialPort.IER.THR_EMPTY)) {
+        else if (this.fTHRInt && (this.bIER & SerialPort.IER.THR_EMPTY)) {
             bIIR = SerialPort.IIR.INT_THR;
         }
         else if ((this.bMSR & (SerialPort.MSR.DCTS | SerialPort.MSR.DDSR)) && (this.bIER & SerialPort.IER.MSR_DELTA)) {
@@ -1129,7 +1276,12 @@ export default class SerialPort extends Component {
                     if (this.charPrev != 0x0A) s = "\n" + s;
                     if (this.charBOL) s = String.fromCharCode(this.charBOL) + s;
                 }
-                this.controlBuffer.value += s;
+                let text = this.controlBuffer.value + s;
+                if (this.maxBuffer && text.length > this.maxBuffer) {
+                    let i = text.indexOf("\n", text.length - this.maxBuffer);
+                    text = text.slice(i < 0? text.length - this.maxBuffer : i + 1);
+                }
+                this.controlBuffer.value = text;
                 this.controlBuffer.scrollTop = this.controlBuffer.scrollHeight;
                 this.iLogicalCol += nChars;
             }
@@ -1155,11 +1307,19 @@ export default class SerialPort extends Component {
      *
      * Helper for clocking transmitted data at the expected baud rate.
      *
+     * A connected machine can't run during our bursts of instructions, so to keep us from getting too far ahead of
+     * it, the transmitter doesn't become empty while that machine has PEER_MAX or more bytes waiting.
+     *
      * @this {SerialPort}
      */
     transmitData()
     {
+        if (this.getPeerCount && this.getPeerCount.call(this.connection) >= SerialPort.PEER_MAX) {
+            this.cpu.setTimer(this.timerTransmitNext, this.getBaudTimeout());
+            return;
+        }
         this.bLSR |= (SerialPort.LSR.THRE | SerialPort.LSR.TSRE);
+        this.fTHRInt = true;
         this.updateIIR();
     }
 

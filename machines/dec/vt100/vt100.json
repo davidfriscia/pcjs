@@ -941,6 +941,12 @@
   "serialPort": {
     "class": "VT100Serial"
   },
+  "sdf": {
+    "class": "SocketIO",
+    "url": "wss://connect.sdf.org:3000/socket.io/?EIO=4&transport=websocket",
+    "cols": 80,
+    "rows": 24
+  },
   "video": {
     "class": "VT100Video",
     "bus": "busMemory",
@@ -962,7 +968,11 @@
     },
     "diagnostics": true,
     "touchType": true,
+    "avo": false,
+    "overrides": ["avo"],
     "@doc": [
+      "Set 'avo' to true to install the Advanced Video Option (AVO); it can also be set as a machine property,",
+      "or overridden with a URL parameter (eg, '?avo=true').",
       "The following ROM dump was generated with 'fileimage --file=/machines/dec/vt100/rom/23-018E2.bin --format=bytes --decimal'"
     ],
     "fontROM": [
