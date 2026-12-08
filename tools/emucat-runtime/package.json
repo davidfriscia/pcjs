@@ -1,0 +1,26 @@
+{
+  "name": "pcjs-emucat-runtime",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "22.22.3",
+    "npm": "10.9.8"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.58.2",
+    "glob": "7.2.3",
+    "google-closure-compiler": "20260128.0.0",
+    "gulp": "5.0.1",
+    "gulp-cli": "3.1.0",
+    "gulp-concat": "2.6.1",
+    "gulp-header": "2.0.12",
+    "gulp-merge-json": "2.2.1",
+    "gulp-newer": "1.4.0",
+    "gulp-replace": "1.1.4",
+    "gulp-sourcemaps": "3.0.0"
+  }
+}

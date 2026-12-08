@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>PCx86 runtime</title>
+    <link rel="stylesheet" href="./runtime.css">
+    <script defer src="./pcx86.js"></script>
+    <script type="module" src="./runtime.mjs"></script>
+  </head>
+  <body>
+    <div id="guest"></div>
+    <div hidden>
+      <canvas id="screen"></canvas>
+      <textarea id="keys" tabindex="-1" aria-label="Internal PCx86 input"></textarea>
+    </div>
+  </body>
+</html>

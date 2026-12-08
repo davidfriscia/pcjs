@@ -12,6 +12,9 @@ Thumbs.db
 bun.lockb
 Gemfile.lock
 package-lock.json
+!/tools/emucat-runtime/package-lock.json
+/tools/emucat-runtime/node_modules/
+/tools/emucat-runtime/dist/
 archive
 private
 tmp

@@ -1,0 +1,9 @@
+PCx86 2.30 by Jeff Parsons and PCjs contributors
+https://github.com/jeffpar/pcjs
+
+This distribution contains the PCx86 emulator (see LICENSE.txt) and the
+EmuCat integration code. The Gulp and Closure Compiler dependencies are
+build tools and are not shipped in the runtime archive.
+
+See preserved source notices in pcx86.js. No firmware, disk images,
+guest software, site content, or third-party archival resources are included.
