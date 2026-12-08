@@ -1,7 +1,8 @@
 # PCx86 runtime for EmuCat
 
-This recipe builds the code-only PCx86 **2.30** runtime for the fixed
-`ibm-at-5170-rev3-cga` profile. It does not build the PCjs site or PCx86 v3.
+This recipe builds the code-only PCx86 **2.30** runtime for three curated CGA
+machines. It does not build the PCjs site or PCx86 v3. The B2 release and its
+protocol-1 contract remain unchanged.
 Firmware, installation media and private disks are application-managed bytes;
 they are not build inputs, runtime-origin files, or release assets.
 
@@ -19,9 +20,9 @@ From `tools\emucat-runtime`, with new destination folders:
 ```powershell
 npm ci --ignore-scripts --no-audit --no-fund
 New-Item -ItemType Directory -Force dist | Out-Null
-npm run build -- --preview pcx86-emucat-b2-preview dist\preview-a
+npm run build -- --preview pcx86-emucat-b4-preview dist\preview-a
 npm ci --offline --ignore-scripts --no-audit --no-fund
-npm run build -- --preview pcx86-emucat-b2-preview dist\preview-b
+npm run build -- --preview pcx86-emucat-b4-preview dist\preview-b
 node verify.mjs dist\preview-a dist\preview-b
 $env:PCJS_RUNTIME_TEST_DIR = (Resolve-Path dist\preview-a).Path
 npm test
@@ -34,7 +35,8 @@ and separate output. `verify.mjs` checks the allowlist, canonical archive,
 hashes and byte equality of all production outputs. The browser test serves
 only the code-only allowlist on a separate loopback origin and generates all
 test inputs in memory, including synthetic x86 code that exercises the AT
-controller. It does not run the reference BIOS, CGA firmware or DOS.
+and XT controllers. It does not run the reference BIOS, CGA firmware or DOS;
+record real-guest results separately for the exact artifact tested.
 
 `--preview` reads recipe files from the working tree and records the base
 engine commit. Preview packages must not be released or pinned. `--release`
@@ -73,7 +75,7 @@ members are `LICENSE.txt`, `NOTICE.txt`, `manifest.json`, `pcx86.js`,
 `runtime.css`, `runtime.html` and `runtime.mjs`. The `.sha256` sidecar is
 outside the archive. Pin the outer SHA-256 **and** byte length in EmuCat.
 
-The schema-1 manifest records the exact release, engine/profile, build source,
+The schema-2 manifest records the exact release, engine/profile list, build source,
 bridge protocol and adapter compatibility, toolchain, recipe ID and digest,
 dependency lock SHA-256, upstream input SHA-256, qualification references and
 license/notice filenames. Recipe and input digests hash ordered JSON arrays of
@@ -104,11 +106,11 @@ or invalid response as a fault; reject pending operations and discard the
 frame. Real deployment and reference guest isolation still need qualification.
 
 Use exact target origins. After iframe load, its parent transfers one fresh
-`MessagePort` via `{type:"pcjs-connect",protocol:1,session}` where `session`
+`MessagePort` via `{type:"pcjs-connect",protocol:2,session}` where `session`
 is a fresh 32-character lowercase hex nonce. The frame accepts this once from
 the parent window and its referrer origin; `frame-ancestors` independently
 restricts who can embed it. Wait on the port for
-`{type:"pcjs-ready",protocol:1,adapter:1,session,profile:"ibm-at-5170-rev3-cga"}`.
+`{type:"pcjs-ready",protocol:2,adapter:2,session}`.
 
 Send one request at a time as `{id,session,command,payload}`, with positive
 increasing safe integer IDs. Responses are `{id,session,ok:true,result}` or
@@ -117,19 +119,42 @@ and timeout on the application side before acting on a response.
 
 | Command | Payload or added result fields |
 | --- | --- |
-| `initialize` | `{bios,cga,image,bays}` with fixed `ArrayBuffer`s (65,536, 8,192 and 21,411,840 bytes), and exactly two nullable floppy entries. No configuration or URLs. |
+| `initialize` | `{machine,firmware,bays}` or `{machine,firmware,bays,disk}`. `machine` selects one profile below, `firmware` contains exactly that profile's decoded ROM buffers, and `bays` has exactly two nullable floppy entries. Omit `disk` for an empty slot; do not send `null`. No XML, URLs, addresses or arbitrary component options. |
 | `start`, `pause`, `resume`, `reset`, `status`, `dispose`, `releaseAll` | `null`. `reset` can refuse in-flight I/O. |
 | `scan` | One qualified Set-1 make or break sequence (including extended keys, Pause, Break and Print Screen). The frame reserves keyboard queue space for releases. |
-| `exchange` | `{bay:0\|1,floppy}`. A floppy is `null` or `{id,capacity:360\|1200,readOnly,bytes}`, with a lowercase `[a-z0-9-]` ID of at most 48 characters and an exact `capacity*1024` byte buffer. Success adds `exports`; controller or export refusal leaves the old disk in place. |
+| `exchange` | `{bay:0\|1,floppy}`. A floppy is `null` or `{id,capacity,readOnly,bytes}`, with a lowercase `[a-z0-9-]` ID of at most 48 characters and an exact `capacity*1024` byte buffer. Capacity must be allowed for the machine. Success adds `exports`; controller or export refusal leaves the old disk in place. |
 | `screenshot` | `null`; success adds a framebuffer `image/png` `Blob`, at most 8 MiB. The app owns the historical 4:3 presentation. |
-| `capture` | `null`. Success stops and disposes the machine and transfers `image` plus `exports`. Busy returns no buffers; uncertain controller writes refuse capture. Restart in a new frame, passing the validated volatile copies. |
+| `capture` | `null`. Success stops and disposes the machine, transfers `exports`, and includes `image` only if a hard disk was installed. Busy returns neither field; uncertain controller writes refuse capture. Restart in a new frame, passing the validated volatile copies. |
 
 Status contains `state`, `busy`, `running`, `aborted`, HDD `generation`,
 framebuffer `width`/`height`, CGA `mode` (0–6 or `null`), guest `leds`
-(Scroll/Num/Caps bits 0/1/2 or `null`), and two `drives` entries
+(Scroll/Num/Caps bits 0/1/2 on AT; `null` on PC/XT), and two `drives` entries
 (`null` or `{id,changed,uncertain}`). Each export is `{id,image}` for a
 changed, safely exportable floppy. Stable capture is a controller guarantee,
 not guest filesystem consistency.
+
+### Curated machine profiles
+
+| Machine selector | CPU / bus / RAM | Firmware addresses and decoded sizes | Floppy media (KiB) | Hard disk |
+| --- | --- | --- | --- | --- |
+| `ibm-pc-5150-cga` | 8088 / 20-bit / 256 KiB via SW1/SW2 | `bios`: `0xFE000`, 8 KiB; `basic`: `0xF6000`, 32 KiB | 360 | Not supported |
+| `ibm-xt-5160-cga` | 8088 / 20-bit / 640 KiB | `bios`: `0xFE000`, 8 KiB; `basic`: `0xF6000`, 32 KiB; `hdc`: `0xC8000`, 8 KiB | 360 | XT type 3 or empty; 306/4/17/512, 10,653,696 bytes |
+| `ibm-at-5170-rev3-cga` | 80286 at 8 MHz / 24-bit / 640 + 384 KiB | `bios`: `0xF0000` and alias `0xFF0000`, 64 KiB | 360 or 1200 | AT type 2 or empty; 615/4/17/512, 21,411,840 bytes |
+
+All three require an 8 KiB `font` buffer for the CGA character ROM (not mapped
+into the CPU address space). The host resolves and verifies originals and
+decoded bytes before transfer. PC and XT use US83 keyboards; AT retains the
+B2 US101 keyboard. Selecting an empty hard-disk slot does not create a disk.
+An XT with the Xebec adapter and no disk shows the historical `1701` POST
+message; use F1 at the guest prompt to continue booting from floppy.
+Do not reuse a frame to switch hardware profiles.
+
+The curated source presets are `ibm/5150/cga/256kb`,
+`ibm/5160/cga/640kb`, and `ibm/5170/cga/1024kb/rev3` under `machines/pcx86`.
+The bridge does not load those XML files or their example media. DeskPro 386
+and EGA/VGA are not exposed by this package: the current mappings do not
+cover their additional ROM aliases, video option ROMs and font offsets, or
+the COMPAQ disk table.
 
 ## Release
 

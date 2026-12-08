@@ -5,17 +5,18 @@ export const baseline = '34b65f9abfff12ee6916f689bdafe6f1c33c3b9c';
 export const releasePattern = /^pcx86-emucat-[a-z0-9][a-z0-9.-]{0,48}$/;
 export const artifacts = ['LICENSE.txt', 'NOTICE.txt', 'pcx86.js', 'runtime.css', 'runtime.html', 'runtime.mjs'];
 export const packageFiles = [...artifacts, 'manifest.json'].sort();
+export const profiles = ['ibm-pc-5150-cga', 'ibm-xt-5160-cga', 'ibm-at-5170-rev3-cga'];
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 export const toolchain = {
   node: '22.22.3', npm: '10.9.8', platform: 'win32-x64',
   gulp: '5.0.1', gulpCli: '3.1.0', closure: '20260128.0.0', closureBackend: 'java',
   java: '21.0.11+9-LTS-211',
 };
-export const recipeId = 'pcjs-emucat-gulp-advanced-v1';
+export const recipeId = 'pcjs-emucat-gulp-advanced-v2';
 export const qualification = {
-  inherited: 'B0.2 PCx86 2.30 AT and B0.4.2–B0.4.4 Workbench evidence (historical only)',
+  inherited: 'PCx86 B2 AT qualification (historical only)',
   synthetic: 'tools/emucat-runtime/runtime.test.mjs',
-  guest: 'Pending separate rights clearance and end-to-end B2 qualification',
+  guest: 'See release qualification evidence for individual machine profiles',
 };
 
 function keys(object, names) {
@@ -25,14 +26,14 @@ function keys(object, names) {
 
 export function validateManifest(manifest, files) {
   keys(manifest, ['schemaVersion', 'engine', 'release', 'sourceRepository', 'sourceCommit', 'engineVersion',
-    'bridgeProtocol', 'adapterCompatibility', 'profile', 'toolchain', 'recipe', 'lockSha256', 'inputsSha256',
+    'bridgeProtocol', 'adapterCompatibility', 'profiles', 'toolchain', 'recipe', 'lockSha256', 'inputsSha256',
     'artifacts', 'qualification', 'license', 'notice']);
-  assert.equal(manifest.schemaVersion, 1);
+  assert.equal(manifest.schemaVersion, 2);
   assert.equal(manifest.engine, 'pcx86');
   assert.equal(manifest.engineVersion, '2.30');
-  assert.equal(manifest.bridgeProtocol, 1);
-  assert.equal(manifest.adapterCompatibility, 1);
-  assert.equal(manifest.profile, 'ibm-at-5170-rev3-cga');
+  assert.equal(manifest.bridgeProtocol, 2);
+  assert.equal(manifest.adapterCompatibility, 2);
+  assert.deepEqual(manifest.profiles, profiles);
   assert.match(manifest.release, releasePattern);
   assert.equal(manifest.sourceRepository, 'davidfriscia/pcjs');
   assert.match(manifest.sourceCommit, /^[a-f0-9]{40}$/);

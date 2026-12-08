@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  artifacts, baseline, pack, qualification, recipeId, releasePattern, sha256, toolchain,
+  artifacts, baseline, pack, profiles, qualification, recipeId, releasePattern, sha256, toolchain,
 } from './package-runtime.mjs';
 
 const root = fileURLToPath(new URL('./', import.meta.url));
@@ -120,8 +120,8 @@ try {
     ...Object.fromEntries(artifacts.filter(name => name in recipe).map(name => [name, recipe[name]])),
   };
   const result = {
-    schemaVersion: 1, engine: 'pcx86', release, sourceRepository: 'davidfriscia/pcjs', sourceCommit,
-    engineVersion: '2.30', bridgeProtocol: 1, adapterCompatibility: 1, profile: 'ibm-at-5170-rev3-cga',
+    schemaVersion: 2, engine: 'pcx86', release, sourceRepository: 'davidfriscia/pcjs', sourceCommit,
+    engineVersion: '2.30', bridgeProtocol: 2, adapterCompatibility: 2, profiles,
     toolchain, recipe: { id: recipeId, sha256: digestEntries(recipe) }, lockSha256: sha256(recipe['package-lock.json']),
     inputsSha256: digestEntries(inputs),
     artifacts: Object.fromEntries(artifacts.map(name => [name, { size: files[name].length, sha256: sha256(files[name]) }])),

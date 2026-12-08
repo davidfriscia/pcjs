@@ -1,20 +1,48 @@
-const protocol = 1;
-const adapter = 1;
-const profileId = 'ibm-at-5170-rev3-cga';
-const part = name => ({ id: `at-5170.${name}` });
-const profile = {
-  machine: { id: 'at-5170', resume: 0, diagnostics: 0 },
-  computer: { ...part('computer'), name: 'IBM PC AT 5170 Rev 3', busWidth: 24 },
-  cpu: { ...part('cpu'), model: 80286, cycles: 8_000_000, autoStart: false },
-  chipset: { ...part('chipset'), model: 5170, floppies: [1200, 1200], monitor: 'color', sound: false },
-  low: { ...part('low'), addr: 0, size: 640 * 1024, test: false },
-  extended: { ...part('extended'), addr: 0x100000, size: 384 * 1024 },
-  rom: { ...part('bios'), addr: 0xf0000, size: 65536, alias: 0xff0000 },
-  video: { ...part('video'), model: 'cga', screenWidth: 1280, screenHeight: 800 },
-  keyboard: { ...part('keyboard'), model: 'us101' },
-  fdc: { ...part('fdc'), drives: '[1200,1200]' },
-  hdc: { ...part('hdc'), type: 'AT', drives: '[{"type":2}]' },
-};
+const protocol = 2;
+const adapter = 2;
+const profiles = new Map([
+  ['ibm-pc-5150-cga', {
+    name: 'IBM PC 5150', chipset: { model: 5150, sw1: '01001001', sw2: '10011000' },
+    busWidth: 20, cpu: 8088, cycles: 4_772_727, keyboard: 'us83', low: 0,
+    roms: { basic: [0xf6000, 32768], bios: [0xfe000, 8192] },
+    floppies: [360, 360], media: [360],
+  }],
+  ['ibm-xt-5160-cga', {
+    name: 'IBM PC XT 5160', chipset: { model: 5160, sw1: '01001001' },
+    busWidth: 20, cpu: 8088, cycles: 4_772_727, keyboard: 'us83', low: 640 * 1024,
+    roms: { hdc: [0xc8000, 8192], basic: [0xf6000, 32768], bios: [0xfe000, 8192] },
+    floppies: [360, 360], media: [360], disk: { controller: 'XT', type: 3, geometry: [306, 4, 17, 512] },
+  }],
+  ['ibm-at-5170-rev3-cga', {
+    name: 'IBM PC AT 5170 Rev 3', chipset: { model: 5170, monitor: 'color' },
+    busWidth: 24, cpu: 80286, cycles: 8_000_000, keyboard: 'us101', low: 640 * 1024, extended: 384 * 1024,
+    roms: { bios: [0xf0000, 65536, 0xff0000] },
+    floppies: [1200, 1200], media: [360, 1200], disk: { controller: 'AT', type: 2, geometry: [615, 4, 17, 512] },
+  }],
+]);
+
+function engineProfile(id, profile, hasDisk) {
+  const part = name => ({ id: `${id}.${name}` });
+  const { disk } = profile;
+  return {
+    machine: { id, resume: 0, diagnostics: 0 },
+    computer: { ...part('computer'), name: profile.name, busWidth: profile.busWidth },
+    cpu: { ...part('cpu'), model: profile.cpu, cycles: profile.cycles, autoStart: false },
+    chipset: { ...part('chipset'), ...profile.chipset, floppies: profile.floppies, sound: false },
+    ram: [
+      { ...part('low'), addr: 0, size: profile.low, test: false },
+      ...(profile.extended ? [{ ...part('extended'), addr: 0x100000, size: profile.extended }] : []),
+    ],
+    roms: Object.entries(profile.roms).map(([role, [addr, size, alias]]) => ({
+      role, mapping: { ...part(role === 'hdc' ? 'option-rom' : role), addr, size, alias },
+    })),
+    video: { ...part('video'), model: 'cga', screenWidth: 1280, screenHeight: 800 },
+    keyboard: { ...part('keyboard'), model: profile.keyboard },
+    fdc: { ...part('fdc'), drives: JSON.stringify(profile.floppies) },
+    hdc: disk && { ...part('hdc'), type: disk.controller, drives: hasDisk ? [{ type: disk.type }] : [] },
+    geometry: hasDisk ? disk.geometry : null,
+  };
+}
 const nullPayloadCommands = new Set([
   'start', 'pause', 'resume', 'reset', 'status', 'capture', 'dispose', 'releaseAll', 'screenshot',
 ]);
@@ -28,10 +56,10 @@ const specialScan = new Map([
 const hasFields = (value, ...fields) => value !== null && typeof value === 'object' &&
   Object.keys(value).length === fields.length && fields.every(key => Object.hasOwn(value, key));
 const buffer = (value, size) => value instanceof ArrayBuffer && !value.resizable && value.byteLength === size;
-const floppy = value => value === null || (
+const floppy = (value, media) => value === null || (
   hasFields(value, 'id', 'bytes', 'capacity', 'readOnly') &&
   typeof value.id === 'string' && /^[a-z0-9-]{1,48}$/.test(value.id) &&
-  (value.capacity === 360 || value.capacity === 1200) &&
+  media.includes(value.capacity) &&
   typeof value.readOnly === 'boolean' && buffer(value.bytes, value.capacity * 1024)
 );
 
@@ -53,13 +81,26 @@ function scanInfo(bytes) {
   return null;
 }
 
+function validInitialize(payload) {
+  const fields = ['machine', 'firmware', 'bays'];
+  if (!hasFields(payload, ...fields) && !hasFields(payload, ...fields, 'disk')) return false;
+  const selected = profiles.get(payload.machine);
+  if (!selected) return false;
+  const { firmware, bays } = payload;
+  return hasFields(firmware, 'font', ...Object.keys(selected.roms)) && buffer(firmware.font, 8192) &&
+    Object.entries(selected.roms).every(([role, [, size]]) => buffer(firmware[role], size)) &&
+    (!Object.hasOwn(payload, 'disk') || (selected.disk &&
+      buffer(payload.disk, selected.disk.geometry.reduce((length, value) => length * value, 1)))) &&
+    Array.isArray(bays) && bays.length === selected.floppies.length &&
+    [...bays].every(value => floppy(value, selected.media)) &&
+    new Set(bays.filter(Boolean).map(value => value.id)).size === bays.filter(Boolean).length;
+}
+
 function validPayload(command, payload) {
-  if (command === 'initialize') return hasFields(payload, 'bios', 'cga', 'image', 'bays') &&
-    buffer(payload.bios, 65536) && buffer(payload.cga, 8192) && buffer(payload.image, 21_411_840) &&
-    Array.isArray(payload.bays) && payload.bays.length === 2 && [...payload.bays].every(floppy) &&
-    (!payload.bays[0] || !payload.bays[1] || payload.bays[0].id !== payload.bays[1].id);
+  if (command === 'initialize') return validInitialize(payload);
   if (command === 'exchange') return hasFields(payload, 'bay', 'floppy') &&
-    (payload.bay === 0 || payload.bay === 1) && floppy(payload.floppy);
+    !!selectedProfile && Number.isInteger(payload.bay) && payload.bay >= 0 &&
+    payload.bay < selectedProfile.floppies.length && floppy(payload.floppy, selectedProfile.media);
   if (command === 'scan') return !!scanInfo(payload);
   return nullPayloadCommands.has(command) && payload === null;
 }
@@ -67,7 +108,7 @@ function validPayload(command, payload) {
 const engine = window.emuCatPCx86;
 const guest = document.querySelector('#guest');
 const held = new Map();
-let port, session, lastId = 0, busy = false, closed = false, animation = 0, initialized = false;
+let port, session, lastId = 0, busy = false, closed = false, animation = 0, selectedProfile;
 
 function status(output = engine.operate('status')) {
   const screen = engine.screen();
@@ -76,7 +117,7 @@ function status(output = engine.operate('status')) {
     aborted: output.aborted, generation: output.generation,
     width: screen?.canvas.width ?? 0, height: screen?.canvas.height ?? 0,
     mode: screen && screen.mode >= 0 && screen.mode <= 6 ? screen.mode : null,
-    leds: screen?.leds ?? null, drives: engine.floppies(),
+    leds: selectedProfile?.cpu === 80286 ? screen?.leds ?? null : null, drives: engine.floppies(),
   };
 }
 
@@ -110,10 +151,10 @@ function disconnect() {
 
 async function execute(command, payload) {
   if (command === 'initialize') {
-    if (initialized) throw Error('This runtime has already been initialized.');
-    initialized = true;
+    if (selectedProfile) throw Error('This runtime has already been initialized.');
+    selectedProfile = profiles.get(payload.machine);
     try {
-      await engine.initialize(profile, payload.image, payload.bios, payload.cga);
+      await engine.initialize(engineProfile(payload.machine, selectedProfile, !!payload.disk), payload.firmware, payload.disk);
       if (closed) throw Error('Runtime frame closed.');
       payload.bays.forEach((medium, bay) => { if (medium) engine.exchange(bay, medium); });
       draw();
@@ -160,7 +201,7 @@ async function execute(command, payload) {
     const hdd = engine.operate('capture');
     if (hdd.busy) return status(hdd);
     const exports = engine.captureFloppies();
-    return { ...dispose(), image: hdd.image, exports };
+    return { ...dispose(), ...(hdd.image ? { image: hdd.image } : {}), exports };
   }
   if (command === 'reset' && engine.floppyBusy()) throw Error('Reset refused: floppy controller busy.');
   if (command === 'pause' || command === 'reset') releaseAll();
@@ -201,7 +242,7 @@ if (window.parent !== window && document.referrer && engine) {
       port = event.ports[0];
       port.onmessage = receive;
       port.onmessageerror = disconnect;
-      port.postMessage({ type: 'pcjs-ready', protocol, adapter, session, profile: profileId });
+      port.postMessage({ type: 'pcjs-ready', protocol, adapter, session });
     }
     window.addEventListener('message', connect);
     window.addEventListener('blur', releaseAll);

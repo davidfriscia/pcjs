@@ -1,11 +1,8 @@
 /* Included inside the pinned PCx86 Closure compilation unit. */
 (() => {
-    const geometry = [615, 4, 17, 512];
-    const length = 21411840;
     const driveMode = DiskAPI.MODE.PRELOAD;
-    const required = HDC.ATC.STATUS.BUSY | HDC.ATC.STATUS.DATA_REQ;
     let state = "created";
-    let cmp, cpu, hdc, fdc, kbd, video, disk, pending, aborted, active, generation;
+    let cmp, cpu, hdc, fdc, kbd, video, disk, geometry, bayCount = 0, pending, aborted, active, generation;
 
     WebLib.getURLParm = function() { return undefined; };
     WebLib.getResource = function() { throw Error("Runtime resource loading is disabled"); };
@@ -58,12 +55,48 @@
         reset.call(this);
     };
 
+    const doXTC = HDC.prototype.doXTC;
+    HDC.prototype.doXTC = function() {
+        if (this === hdc) abortTransfer();
+        doXTC.call(this);
+    };
+    const outXTCReset = HDC.prototype.outXTCReset;
+    HDC.prototype.outXTCReset = function(port, value, from) {
+        if (this === hdc) abortTransfer();
+        outXTCReset.call(this, port, value, from);
+    };
+    HDC.aXTCPortOutput[0x321] = HDC.prototype.outXTCReset;
+    const xtWrite = HDC.prototype.doWrite;
+    HDC.prototype.doWrite = function(drive, done) {
+        if (this !== hdc || !disk || drive.disk !== disk) {
+            xtWrite.call(this, drive, done);
+            return;
+        }
+        const transfer = active = { generation, xt: true, written: 0 };
+        xtWrite.call(this, drive, status => {
+            if (active === transfer) {
+                if ((status & HDC.XTC.DATA.STATUS.ERROR) || transfer.written !== drive.nBytes) abortTransfer();
+                else active = null;
+            }
+            done(status);
+        });
+    };
+    const dmaWrite = HDC.prototype.doDMAWrite;
+    HDC.prototype.doDMAWrite = function(drive, value) {
+        const result = dmaWrite.call(this, drive, value);
+        if (this === hdc && active && active.xt && drive.disk === disk && result >= 0) active.written++;
+        return result;
+    };
+
     function status() {
         const flags = hdc ? hdc.regStatus : 0;
-        const mounting = !!(pending || (hdc && hdc.aDrives.some(d => d.fBusy)) ||
-            (fdc && fdc.aDrives.some(d => d.fBusy)));
+        const mounting = !!(pending || hdc?.aDrives?.some(d => d.fBusy) || fdc?.aDrives?.some(d => d.fBusy));
+        const channel = hdc && !hdc.fATC && hdc.chipset?.aDMACs[0]?.aChannels[ChipSet.DMA_HDC];
+        const transferring = hdc && (hdc.fATC ?
+            ((flags & (HDC.ATC.STATUS.BUSY | HDC.ATC.STATUS.DATA_REQ)) || (hdc.regFDR & HDC.ATC.FDR.RESET)) :
+            ((flags & HDC.XTC.STATUS.BUSY) || (channel?.component === hdc && (channel.fRequest || channel.nWait))));
         return { 'state': state, 'generation': generation || 0, 'mounting': mounting,
-            'busy': !!(mounting || active || (flags & required) || (hdc && (hdc.regFDR & HDC.ATC.FDR.RESET))),
+            'busy': !!(mounting || active || transferring),
             'aborted': !!aborted, 'flags': flags || 0, 'byte': hdc && hdc.drive ? hdc.drive.iByte || 0 : 0,
             'remaining': hdc && hdc.drive ? hdc.drive.nBytes || 0 : 0, 'running': !!(cpu && cpu.flags.running) };
     }
@@ -72,14 +105,31 @@
         if (value.isRemote() || !value.info().every((n, i) => n === expected[i])) throw Error("Unexpected disk geometry");
     }
 
+    function diskLength(shape) { return shape.reduce((length, value) => length * value, 1); }
+
+    function loadRaw(device, drive, image, shape) {
+        const header = new DataView(image);
+        // The legacy decoder consults a PCjs MBR geometry before its byte-length table.
+        if (image.byteLength !== diskLength(shape) ||
+            (header.getUint32(0x199, true) === 0x534a4350 && header.getUint16(0x19e, true) &&
+             (header.getUint16(0x19e, true) !== shape[0] || header.getUint8(0x1a0) !== shape[1] ||
+              header.getUint8(0x1ac) !== shape[2] || shape[3] !== 512))) {
+            throw Error("Image does not match the approved RAW geometry");
+        }
+        const next = new Disk(device, drive, driveMode);
+        next.buildDisk(image, false);
+        assertDiskShape(next, shape);
+        return next;
+    }
+
     function capture() {
         const result = status();
         if (result['busy']) return result;
-        if (aborted) throw Error("An incomplete AT write was aborted; stable capture refused");
-        if (!disk) throw Error("Disk is not attached");
+        if (aborted) throw Error("An incomplete hard disk write was aborted; stable capture refused");
+        if (!disk) return result;
         assertDiskShape(disk, geometry);
         const start = performance.now();
-        const image = new Uint8Array(length);
+        const image = new Uint8Array(diskLength(geometry));
         const view = new DataView(image.buffer);
         let offset = 0;
         for (let c = 0; c < geometry[0]; c++) {
@@ -103,26 +153,26 @@
 
     function attach(image) {
         const drive = hdc.aDrives[0];
-        if (!drive || drive.type !== 2 || !hdc.fATC || hdc.fATAPI) throw Error("Expected AT drive type 2");
-        const next = new Disk(hdc, drive, driveMode);
-        next.buildDisk(image, false);
-        assertDiskShape(next, geometry);
-        disk = drive.disk = next;
+        if (!drive || hdc.fATAPI || ![drive.nCylinders, drive.nHeads, drive.nSectors, drive.cbSector]
+            .every((value, index) => value === geometry[index])) throw Error("Hard disk controller geometry mismatch");
+        disk = drive.disk = loadRaw(hdc, drive, image, geometry);
     }
 
-    function create(profile, image, bios, font) {
-        if (state !== "created" || image.byteLength !== length ||
-            bios.byteLength !== 65536 || font.byteLength !== 8192) throw Error("Invalid initialization");
+    function create(profile, firmware, image) {
+        if (state !== "created") throw Error("Invalid initialization");
         state = "initializing";
         pending = true;
         generation = 0;
+        geometry = profile['geometry'];
         cpu = new CPUx86(profile['cpu']);
         new ChipSet(profile['chipset']);
-        new RAMx86(profile['low']);
-        new RAMx86(profile['extended']);
-        const rom = new ROMx86(profile['rom']);
-        rom.abROM = Array.from(new Uint8Array(bios));
-        rom.sFilePath = "runtime-bios";
+        profile['ram'].forEach(mapping => new RAMx86(mapping));
+        const roms = profile['roms'].map(entry => {
+            const rom = new ROMx86(entry['mapping']);
+            rom.abROM = Array.from(new Uint8Array(firmware[entry['role']]));
+            rom.sFilePath = "runtime-" + entry['role'];
+            return rom;
+        });
         kbd = new Keyboardx86(profile['keyboard']);
         const canvas = /** @type {HTMLCanvasElement} */ (document.getElementById("screen"));
         const input = /** @type {HTMLTextAreaElement} */ (document.getElementById("keys"));
@@ -133,13 +183,14 @@
             throw Error("Canvas 2D is unavailable");
         }
         video = new Videox86(profile['video'], canvas, context, input, canvas.parentElement, []);
-        video.setFontData(Array.from(new Uint8Array(font)), [0x1800, 0x0000]);
+        video.setFontData(Array.from(new Uint8Array(firmware['font'])), [0x1800, 0x0000]);
         video.setReady();
         fdc = new FDC(profile['fdc']);
-        hdc = new HDC(profile['hdc']);
+        if (profile['hdc']) hdc = new HDC(profile['hdc']);
         cmp = new Computer(profile['computer'], profile['machine'], true);
-        rom.copyROM();
-        attach(image);
+        bayCount = fdc.nDrives;
+        roms.forEach(rom => rom.copyROM());
+        if (image) attach(image);
         pending = false;
         return new Promise((resolve, reject) => {
             const timeout = setTimeout(() => {
@@ -165,6 +216,7 @@
             releaseKeys();
             if (cpu && cpu.flags.running) cpu.stopCPU();
             if (cmp && cmp.flags.powered) cmp.powerOff(false, true);
+            pending = false;
             state = "disposed";
             return status();
         }
@@ -204,7 +256,7 @@
     const floppyMeta = new WeakMap();
     const floppyDMA = () => fdc.chipset.aDMACs[0].aChannels[ChipSet.DMA_FDC];
     const floppyBusy = () => {
-        if (!fdc || !fdc.chipset) return false;
+        if (!bayCount) return false;
         const dma = floppyDMA();
         return !!((fdc.regStatus & FDC.REG_STATUS.BUSY) || fdc.regDataTotal ||
             dma.fRequest || dma.nWait || fdc.aDrives.some(d => d.fBusy));
@@ -253,13 +305,18 @@
     const isFloppyDMA = (chipset, channel) =>
         fdc && chipset === fdc.chipset && channel.component === fdc &&
         channel.controller.nChannelBase + channel.iChannel === ChipSet.DMA_FDC;
+    const isXTWriteDMA = (chipset, channel) =>
+        active && active.xt && hdc && chipset === hdc.chipset && channel.component === hdc &&
+        channel.controller.nChannelBase + channel.iChannel === ChipSet.DMA_HDC;
     const endDMARequest = ChipSet.prototype.endDMARequest;
     ChipSet.prototype.endDMARequest = function(channel) {
         if (isFloppyDMA(this, channel)) markFloppyAbort();
+        if (isXTWriteDMA(this, channel)) abortTransfer();
         return endDMARequest.call(this, channel);
     };
     const finishDMA = ChipSet.prototype.finishDMA;
     ChipSet.prototype.finishDMA = function(channel) {
+        if (channel.fError && isXTWriteDMA(this, channel)) abortTransfer();
         if (channel.fError && isFloppyDMA(this, channel)) {
             const drive = channel.obj;
             // The AT BIOS overstates the FORMAT DMA count. PCx86 ends the
@@ -269,8 +326,8 @@
         }
         return finishDMA.call(this, channel);
     };
-    const floppyDrives = () => [0, 1].map(index => {
-        const disk = fdc.aDrives[index].disk;
+    const floppyDrives = () => fdc.aDrives.slice(0, bayCount).map(drive => {
+        const disk = drive.disk;
         const meta = floppyMeta.get(disk);
         return !disk ? null : {
             'id': meta.id,
@@ -298,9 +355,9 @@
         return {'id': meta.id, 'image': disk.encodeAsBinary().buffer};
     }
     const floppyHooks = {
-        'floppies': () => fdc ? floppyDrives() : [null, null],
+        'floppies': () => bayCount ? floppyDrives() : [null, null],
         'floppyBusy': floppyBusy,
-        'captureFloppies': () => [0, 1].map(index => exportFloppy(fdc.aDrives[index])).filter(Boolean),
+        'captureFloppies': () => fdc.aDrives.slice(0, bayCount).map(exportFloppy).filter(Boolean),
         'exchange': function(index, replacement) {
             if (floppyBusy()) throw Error("Floppy controller busy. Finish guest disk I/O, then retry.");
             const bay = fdc.aDrives[index];
@@ -312,9 +369,7 @@
                 if (floppyDrives().some((entry, slot) =>
                     slot !== index && entry && entry['id'] === replacement['id']))
                     throw Error("Floppy ID is already mounted in the other drive.");
-                next = new Disk(fdc, bay, driveMode);
-                next.buildDisk(replacement['bytes'], false);
-                assertDiskShape(next, expected);
+                next = loadRaw(fdc, bay, replacement['bytes'], expected);
                 next.fWriteProtected = replacement['readOnly'];
                 floppyMeta.set(next, {id: replacement['id'], geometry: expected, generation: 0});
             }
