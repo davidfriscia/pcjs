@@ -34,6 +34,32 @@ test('profile canonicalization sorts numeric keys lexically and omits only its o
   assert.notEqual(canonicalProfile(c), expected);
 });
 
+test('adapter fixtures materialize the exact v1 request and pin the same profile', async () => {
+  const vectors = await read('fixtures.json');
+  assert(matchWire(wire.envelopes.connect, vectors.pairing));
+  assert(matchWire(wire.envelopes.ready, vectors.ready));
+  assert.equal(vectors.pairing.profileSha256, digestProfile().sha256);
+  assert.equal(canonicalProfile(vectors.canonicalTestVector.profile), vectors.canonicalTestVector.canonical);
+  assert.equal(sha256(vectors.canonicalTestVector.canonical), vectors.canonicalTestVector.sha256);
+  assert(matchWire(wire.envelopes.request, vectors.transportStatusRequest));
+  assert(matchWire(wire.commands.status.result, vectors.transportStatusReply.result));
+  assert(matchWire(wire.error, vectors.busyCaptureReply.error));
+  assert(matchWire(wire.commands.capture.result, vectors.emptyCaptureReply.result));
+  for (const [name, value] of Object.entries(vectors.postInitializePayloads)) assert(matchWire(wire.commands[name].payload, value));
+  const { definitionFixture, definitionDigest, media, firmware } = vectors.initializeExample;
+  const definition = await read(definitionFixture);
+  assert.equal(definition.digest, definitionDigest);
+  const assets = firmware.map(({ bufferFixture, ...asset }) => {
+    const bytes = new Uint8Array(asset.decoded.bytes);
+    if (bufferFixture === 'reset-loop') bytes.set([0xeb, 0xfe], bytes.length - 16);
+    else assert.equal(bufferFixture, 'zero');
+    return { ...asset, buffer: bytes.buffer };
+  });
+  const request = { definition, firmware: assets, media };
+  assert(matchWire(wire.commands.initialize.payload, request));
+  await prepareTransferredConstruction(request);
+});
+
 test('wire shape rejects invalid binary and mixed success/error responses', () => {
   const shape = wire.commands.screenshot.result;
   assert(matchWire(shape, { display: 'video', png: new Blob(['PNG'], { type: 'image/png' }) }));

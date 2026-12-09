@@ -31,6 +31,16 @@ function program(request, bytes) {
   bios.decoded.sha256 = bios.originalSha256 = sha(rom);
 }
 
+function writeFloppySector(drive, dor) {
+  // Channel 2 writes one sector from DS:1000; drain the seven-byte FDC result.
+  return [0x31, 0xc0, 0x8e, 0xd8, 0xc6, 0x06, 0, 0x10, 0x42,
+    0xe6, 0x0c, 0xe6, 0x04, 0xb0, 0x10, 0xe6, 0x04, 0xb0, 0xff, 0xe6, 0x05, 0xb0, 1, 0xe6, 0x05,
+    0x30, 0xc0, 0xe6, 0x81, 0xb0, 0x4a, 0xe6, 0x0b, 0xb0, 2, 0xe6, 0x0a,
+    0xba, 0xf2, 3, 0xb0, dor, 0xee, 0xba, 0xf5, 3,
+    ...[0x45, drive, 0, 0, 1, 2, 1, 0x2a, 0xff].flatMap(value => [0xb0, value, 0xee]),
+    0xba, 0xf4, 3, 0xec, 0x24, 0xc0, 0x3c, 0xc0, 0x75, 0xf9, 0x42, ...Array(7).fill(0xec), 0xeb, 0xfe];
+}
+
 function topology(actual, definition) {
   const parts = type => definition.components.filter(row => row.type === type);
   assert.deepEqual(actual.components, definition.components.map(({ id, type }) => ({ id, type })));
@@ -275,6 +285,8 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
     assert.deepEqual(result.repeatedStop, result.stopped);
     assert.equal(result.reset.state, 'paused');
     assert.deepEqual(result.png, [137, 80, 78, 71, 13, 10, 26, 10]);
+    if (process.env.PCJS_ABI3_TOPOLOGY_EXAMPLE) await writeFile(process.env.PCJS_ABI3_TOPOLOGY_EXAMPLE,
+      `${JSON.stringify(result.ready, null, 2)}\n`);
     const runtimeFrame = page.frames().find(frame => frame.url().startsWith(runtime));
     assert.deepEqual(await runtimeFrame.locator('#guest canvas').evaluate(canvas => [canvas.width, canvas.height]),
       [result.screen.width, result.screen.height]);
@@ -468,13 +480,7 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
     fdc.slots.push({ ...fdc.slots[0], id: 'C' }, { ...fdc.slots[0], id: 'D' });
     const request = requestFor(rehash(definition));
     request.media.floppies[3] = { ...floppyMedium(definition, 'D'), readOnly: false };
-    // Channel 2 writes one sector from DS:1000 to drive D; drain the seven-byte FDC result.
-    program(request, [0x31, 0xc0, 0x8e, 0xd8, 0xc6, 0x06, 0, 0x10, 0x42,
-      0xe6, 0x0c, 0xe6, 0x04, 0xb0, 0x10, 0xe6, 0x04, 0xb0, 0xff, 0xe6, 0x05, 0xb0, 1, 0xe6, 0x05,
-      0x30, 0xc0, 0xe6, 0x81, 0xb0, 0x4a, 0xe6, 0x0b, 0xb0, 2, 0xe6, 0x0a,
-      0xba, 0xf2, 3, 0xb0, 0x8f, 0xee, 0xba, 0xf5, 3,
-      ...[0x45, 3, 0, 0, 1, 2, 1, 0x2a, 0xff].flatMap(value => [0xb0, value, 0xee]),
-      0xba, 0xf4, 3, 0xec, 0x24, 0xc0, 0x3c, 0xc0, 0x75, 0xf9, 0x42, ...Array(7).fill(0xec), 0xeb, 0xfe]);
+    program(request, writeFloppySector(3, 0x8f));
     const result = await page.evaluate(async input => {
       const vm = await window.newFrame();
       await vm.connect();
@@ -496,6 +502,35 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
     assert.deepEqual(result.slots.map(({ slot, selected }) => [slot, selected]), ['A', 'B', 'C', 'D'].map(slot => [slot, null]));
     assert.deepEqual(result.exports, [{ controller: fdc.id, slot: 'D', id: 'synthetic-floppy-d', chs: [40, 2, 9, 512],
       length: 368640, marker: 0x42 }]);
+  });
+
+  await t.test('capture commits a changed floppy and primary HDD together, but never a read-only floppy write', async () => {
+    const definition = fixture('ibm-xt-5160');
+    for (const readOnly of [false, true]) {
+      const request = requestFor(definition);
+      request.media.floppies[0] = { ...floppyMedium(definition), readOnly };
+      request.media.hardDisks[0] = hardMedium(definition);
+      new Uint8Array(request.media.hardDisks[0].bytes)[0] = 0x76;
+      program(request, writeFloppySector(0, 0x1c));
+      const result = await page.evaluate(async input => {
+        const vm = await window.newFrame();
+        await vm.connect();
+        await vm.initialize(input);
+        await vm.command('start');
+        for (let i = 0; i < 50; i++) {
+          const status = await vm.command('status');
+          if (status.floppies[0].motor && !status.busy) break;
+          await new Promise(resolve => setTimeout(resolve, 15));
+        }
+        const stopped = await vm.command('stop');
+        const captured = await vm.command('capture');
+        return { stopped, state: captured.state, exports: captured.exports.map(({ slot, bytes }) =>
+          [slot, bytes.byteLength, new Uint8Array(bytes)[0]]) };
+      }, payload(request));
+      assert.equal(result.state, 'disposed');
+      assert.equal(result.stopped.floppies[0].changed, !readOnly);
+      assert.deepEqual(result.exports, [...(readOnly ? [] : [['A', 368640, 0x42]]), [0, 10653696, 0x76]]);
+    }
   });
 
   await t.test('dual display requires selection and switches visible canvases without reconstruction', async () => {
@@ -549,10 +584,11 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
       await vm.initialize(input);
       await vm.command('start');
     }, input);
-    frame = page.frames().find(frame => frame.url().startsWith(runtime));
-    await frame.locator('#guest canvas').waitFor();
+    const activeURL = await page.evaluate(() => window.vm.iframe.src);
+    frame = page.frames().find(frame => frame.url() === activeURL);
+    await frame.locator('#guest canvas').waitFor({ state: 'attached', timeout: 3_000 });
     await page.evaluate(() => window.vm.port.close());
-    await frame.locator('#guest canvas').waitFor({ state: 'detached' });
+    await frame.locator('#guest canvas').waitFor({ state: 'detached', timeout: 3_000 });
   });
 
   await t.test('host and runtime deadlines retire stale sessions and suppress late encodes', async () => {

@@ -5,7 +5,8 @@ function startProductionBridge(identity, wire) {
   const frameParent = window.parent;
   const connectRule = wire['envelopes']['connect'];
   const expected = { ...identity, 'type': 'pcjs-connect', 'session': session };
-  if (frameParent === window || !document.referrer || [...origin.keys()].length !== 2 || parentOrigin === location.origin ||
+  if (frameParent === window || !document.referrer || !/^https?:\/\//.test(parentOrigin ?? '') ||
+      [...origin.keys()].length !== 2 || parentOrigin === location.origin ||
       new URL(document.referrer).origin !== parentOrigin || !matchWire(connectRule, expected)) return;
 
   const guest = document.getElementById('guest');
