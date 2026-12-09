@@ -37,7 +37,8 @@ const asset = obj({ use: component, assetId: mediaId, consumer: component,
 const selection = obj({ id: mediaId, chs, readOnly: bool });
 const hdSelection = obj({ id: mediaId, type: int(0, 35), chs, readOnly: one(false) });
 const display = obj({ id: component, adapter: int(), monitor: nullable(int()), mode: nullable(int(-1)),
-  address: nullable(int(0, 0xffffffff)), apertureBytes: int(0, 0x20000), width: int(0, 4096), height: int(0, 4096) });
+  address: nullable(int(0, 0xffffffff)), apertureBytes: int(0, 0x20000), width: int(0, 4096), height: int(0, 4096),
+  presentationWidth: int(1, 4096), presentationHeight: int(1, 4096) });
 const cmos = nullable(obj({ floppyTypes: int(0, 255), hardDiskTypes: int(0, 255), baseKiB: int(), extendedKiB: int() }));
 const active = one('ready', 'running', 'paused');
 const operationNames = ['initialize', ...profile.operations, ...Object.keys(profile.conditionalOperations)];

@@ -152,10 +152,13 @@ close/remove the frame and report uncertain completion without retry.
 Single-display frames present their native canvas automatically; `null` then means that exact
 display. Dual-display frames start blank until the parent explicitly presents one native canvas.
 Each selection replaces the visible canvas inside the same frame; the other adapter continues
-its native operation. `display` returns `{id,adapter,monitor,mode,address,apertureBytes,width,height}`.
+its native operation. `display` returns
+`{id,adapter,monitor,mode,address,apertureBytes,width,height,presentationWidth,presentationHeight}`.
 `adapter`, nullable `monitor` and nullable `mode` are native PCx86 numeric values, not host UI enums.
-Before native mapping, the window address may be null with a zero aperture; the canvas may be blank.
-PNG is encoded from the requested native canvas and has MIME `image/png`. No DOM handles, clipboard,
+`width` and `height` are native framebuffer dimensions; the configured presentation dimensions
+are separate. Before native mapping, the window address may be null with a zero aperture; the
+screen may be blank. PNG is encoded from the requested native presentation canvas (which includes
+text rendering), with its presentation dimensions and MIME `image/png`. No DOM handles, clipboard,
 fullscreen API, pointer lock or focus capture are exported. The app controls aspect ratio and UI.
 
 `scan` is a single complete Set-1 make or break sequence, not a DOM key name. Accept ordinary

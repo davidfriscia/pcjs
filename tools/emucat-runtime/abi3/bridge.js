@@ -64,7 +64,9 @@ function startProductionBridge(identity, wire) {
 
   function publicDisplay(row) {
     return { 'id': row['id'], 'adapter': row['adapter'], 'monitor': row['monitor'], 'mode': row['mode'],
-      'address': row['address'] ?? null, 'apertureBytes': row['apertureBytes'] ?? 0, 'width': row['width'], 'height': row['height'] };
+      'address': row['address'] ?? null, 'apertureBytes': row['apertureBytes'] ?? 0,
+      'width': row['width'], 'height': row['height'],
+      'presentationWidth': row['presentationWidth'], 'presentationHeight': row['presentationHeight'] };
   }
   function effectiveHardware(definition, native) {
     const parts = definition['components'];

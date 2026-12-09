@@ -265,13 +265,15 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
       await vm.command('releaseAll');
       const screen = await vm.command('display', { display: null });
       const image = await vm.command('screenshot', { display: null });
-      const png = [...new Uint8Array(await image.png.slice(0, 8).arrayBuffer())];
+      const pngHeader = await image.png.slice(0, 24).arrayBuffer();
+      const png = [...new Uint8Array(pngHeader, 0, 8)];
+      const dimensions = [new DataView(pngHeader).getUint32(16), new DataView(pngHeader).getUint32(20)];
       const paused = await vm.command('pause');
       const resumed = await vm.command('resume');
       const stopped = await vm.command('stop');
       const repeatedStop = await vm.command('stop');
       const reset = await vm.command('reset');
-      return { beforeStart, ready, repeatedInit, started, invalidScan, screen, png, paused, resumed, stopped, repeatedStop, reset };
+      return { beforeStart, ready, repeatedInit, started, invalidScan, screen, png, dimensions, paused, resumed, stopped, repeatedStop, reset };
     }, input);
     assert(matchWire(wire.commands.initialize.result, result.ready));
     topology(result.ready.effective, pc);
@@ -285,11 +287,13 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
     assert.deepEqual(result.repeatedStop, result.stopped);
     assert.equal(result.reset.state, 'paused');
     assert.deepEqual(result.png, [137, 80, 78, 71, 13, 10, 26, 10]);
+    const presentation = [result.screen.presentationWidth, result.screen.presentationHeight];
+    assert.deepEqual(result.dimensions, presentation);
     if (process.env.PCJS_ABI3_TOPOLOGY_EXAMPLE) await writeFile(process.env.PCJS_ABI3_TOPOLOGY_EXAMPLE,
       `${JSON.stringify(result.ready, null, 2)}\n`);
     const runtimeFrame = page.frames().find(frame => frame.url().startsWith(runtime));
     assert.deepEqual(await runtimeFrame.locator('#guest canvas').evaluate(canvas => [canvas.width, canvas.height]),
-      [result.screen.width, result.screen.height]);
+      presentation);
     assert.deepEqual(await page.evaluate(() => window.vm.command('dispose')), { state: 'disposed' });
   });
 
@@ -510,7 +514,7 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
       const request = requestFor(definition);
       request.media.floppies[0] = { ...floppyMedium(definition), readOnly };
       request.media.hardDisks[0] = hardMedium(definition);
-      new Uint8Array(request.media.hardDisks[0].bytes)[0] = 0x76;
+      new Uint8Array(request.media.hardDisks[0].bytes)[128] = 0x76;
       program(request, writeFloppySector(0, 0x1c));
       const result = await page.evaluate(async input => {
         const vm = await window.newFrame();
@@ -525,7 +529,7 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
         const stopped = await vm.command('stop');
         const captured = await vm.command('capture');
         return { stopped, state: captured.state, exports: captured.exports.map(({ slot, bytes }) =>
-          [slot, bytes.byteLength, new Uint8Array(bytes)[0]]) };
+          [slot, bytes.byteLength, new Uint8Array(bytes)[slot === 0 ? 128 : 0]]) };
       }, payload(request));
       assert.equal(result.state, 'disposed');
       assert.equal(result.stopped.floppies[0].changed, !readOnly);
@@ -565,6 +569,42 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
     assert.equal(result.active, 'mono');
     assert(result.png.every(([, type, length]) => type === 'image/png' && length > 0));
     assert.equal(await frame.locator('#guest canvas').count(), 1);
+    await page.evaluate(() => window.vm.command('dispose'));
+  });
+
+  await t.test('native CGA text output is visible and the PNG contains the same painted screen', async () => {
+    const request = requestFor(pc);
+    // Select CGA text and fill B800:0000 with characters on a blue background.
+    program(request, [0xba, 0xd8, 3, 0xb0, 0x29, 0xee, 0xb8, 0, 0xb8, 0x8e, 0xc0,
+      0x31, 0xff, 0xb8, 0x41, 0x1f, 0xb9, 0xd0, 7, 0xfc, 0xf3, 0xab, 0xeb, 0xfe]);
+    await page.evaluate(async input => {
+      const vm = await window.newFrame();
+      await vm.connect();
+      await vm.initialize(input);
+      await vm.command('start');
+    }, payload(request));
+    const frame = page.frames().find(frame => frame.url().startsWith(runtime));
+    const color = () => {
+      const canvas = document.querySelector('#guest canvas');
+      return [...canvas.getContext('2d').getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data];
+    };
+    await frame.waitForFunction(() => {
+      const canvas = document.querySelector('#guest canvas');
+      const [r, g, b] = canvas.getContext('2d').getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data;
+      return r === 0 && g === 0 && b > 0;
+    }, null, { timeout: 3_000 });
+    await page.evaluate(() => window.vm.command('stop'));
+    const visible = await frame.evaluate(color);
+    const screenshot = await page.evaluate(async () => {
+      const { png } = await window.vm.command('screenshot', { display: null });
+      const bitmap = await createImageBitmap(png);
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+      const context = canvas.getContext('2d');
+      context.drawImage(bitmap, 0, 0);
+      bitmap.close();
+      return [...context.getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data];
+    });
+    assert.deepEqual(screenshot, visible);
     await page.evaluate(() => window.vm.command('dispose'));
   });
 

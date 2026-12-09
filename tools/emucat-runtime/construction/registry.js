@@ -137,7 +137,8 @@ async function initializeConstruction(request, ownsBuffers = false) {
     function displayState(part, device) {
         return { 'id': part['id'], 'adapter': device.nCard, 'monitor': device.nMonitorType ?? null,
             'mode': device.nMode ?? null, 'address': device.addrBuffer, 'apertureBytes': device.sizeBuffer,
-            'width': device.canvasBuffer?.width ?? 0, 'height': device.canvasBuffer?.height ?? 0 };
+            'width': device.canvasBuffer?.width ?? 0, 'height': device.canvasBuffer?.height ?? 0,
+            ...(ownsBuffers && { 'presentationWidth': device.canvasScreen.width, 'presentationHeight': device.canvasScreen.height }) };
     }
     function selectDisplay(id) {
         if (id === null && displays.length === 1) return displays[0];
@@ -197,7 +198,7 @@ async function initializeConstruction(request, ownsBuffers = false) {
         case 'status': return nativeStatus();
         case 'display': {
             const { part, device } = selectDisplay(payload);
-            return { ...displayState(part, device), 'canvas': device.canvasBuffer,
+            return { ...displayState(part, device), 'canvas': ownsBuffers ? device.canvasScreen : device.canvasBuffer,
                 'leds': floppyHooks['screen']()?.['leds'] ?? null };
         }
         case 'releaseAll':
@@ -296,7 +297,7 @@ async function initializeConstruction(request, ownsBuffers = false) {
         }
         case 'screenshot': {
             const { part, device } = selectDisplay(payload);
-            const canvas = device.canvasBuffer;
+            const canvas = ownsBuffers ? device.canvasScreen : device.canvasBuffer;
             if (!canvas?.width || !canvas.height) throw failure('display-unavailable', 'No guest framebuffer is available.');
             const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
             ensure();
