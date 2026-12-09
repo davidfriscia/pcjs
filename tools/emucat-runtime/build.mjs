@@ -19,22 +19,33 @@ const auxiliaries = [
 ];
 const recipePath = 'tools/emucat-runtime/';
 const [mode, release, outputPath] = process.argv.slice(2);
-assert(process.argv.length === 5 && ['--preview', '--release'].includes(mode) && releasePattern.test(release),
-  'Usage: npm run build -- --preview|--release pcx86-emucat-<version> <new-output-directory>');
-assert.equal(release.endsWith('-preview'), mode === '--preview', 'Preview identifiers must end in -preview');
-assert.equal(process.versions.node, toolchain.node);
-assert.equal(`${process.platform}-${process.arch}`, toolchain.platform);
-assert(process.env.npm_execpath, 'Run through the pinned npm CLI');
-assert.equal(execFileSync(process.execPath, [process.env.npm_execpath, '--version'], { encoding: 'utf8' }).trim(), toolchain.npm);
+const construction = mode === '--construction-harness';
+assert(process.argv.length === 5 && ['--preview', '--release', '--construction-harness'].includes(mode) && releasePattern.test(release),
+  'Usage: npm run build -- --preview|--release|--construction-harness pcx86-emucat-<version> <new-output-directory>');
+if (construction) {
+  assert(release === 'pcx86-emucat-construction-preview', 'Use the construction harness preview identifier');
+} else {
+  assert.equal(release.endsWith('-preview'), mode === '--preview', 'Preview identifiers must end in -preview');
+  assert.equal(process.versions.node, toolchain.node);
+  assert.equal(`${process.platform}-${process.arch}`, toolchain.platform);
+}
+assert(process.env.npm_execpath, construction ? 'Run through npm' : 'Run through the pinned npm CLI');
+const npmVersion = execFileSync(process.execPath, [process.env.npm_execpath, '--version'], { encoding: 'utf8' }).trim();
 const java = spawnSync('java', ['-XshowSettings:properties', '-version'], { encoding: 'utf8' });
 if (java.error) throw java.error;
 assert.equal(java.status, 0, java.stderr);
-assert(java.stderr.includes(`java.runtime.version = ${toolchain.java}`), 'Unexpected Java runtime');
+if (!construction) {
+  assert.equal(npmVersion, toolchain.npm);
+  assert(java.stderr.includes(`java.runtime.version = ${toolchain.java}`), 'Unexpected Java runtime');
+} else {
+  console.log(`Unpackaged construction harness: ${process.platform}-${process.arch}, Node ${process.versions.node}, npm ${npmVersion}, ${java.stderr.match(/java\.runtime\.version = (.*)/)?.[1]}`);
+}
 
 const git = (...args) => execFileSync('git',
   ['--no-pager', '-c', 'core.autocrlf=false', '-c', 'core.eol=lf', '-C', repo, ...args],
   { maxBuffer: 32 * 1024 * 1024 });
-const sourceCommit = mode === '--preview' ? baseline : git('rev-parse', 'HEAD').toString().trim();
+const inputBaseline = construction ? '3f4b8fb08c8552256623b9ab93916beda1fa375c' : baseline;
+const sourceCommit = mode === '--release' ? git('rev-parse', 'HEAD').toString().trim() : inputBaseline;
 if (mode === '--release') {
   assert.equal(git('status', '--porcelain=v1', '--untracked-files=all').length, 0, 'Release source must be clean');
   assert.equal(git('merge-base', baseline, sourceCommit).toString().trim(), baseline, 'Release must descend from the B0.2 baseline');
@@ -76,10 +87,10 @@ const output = resolve(outputPath);
 try {
   const tar = join(stage, 'source.tar');
   git('archive', '--format=tar', '-o', tar, sourceCommit, '--', ...inputPaths);
-  execFileSync('tar.exe', ['-xf', tar, '-C', stage]);
+  execFileSync(construction && process.platform !== 'win32' ? 'tar' : 'tar.exe', ['-xf', tar, '-C', stage]);
   const inputs = Object.fromEntries(await Promise.all(inputPaths.map(async name => {
     const data = await readFile(join(stage, name));
-    assert(data.equals(git('show', `${baseline}:${name}`)), `Compiler input differs from B0.2: ${name}`);
+    assert(data.equals(git('show', `${inputBaseline}:${name}`)), `Compiler input differs from pinned baseline: ${name}`);
     return [name, data];
   })));
   await symlink(join(root, 'node_modules'), join(stage, 'node_modules'), 'junction');
@@ -91,10 +102,18 @@ try {
     const strict = original.replace(/\beval\(/g, 'parseEmuCatJSON(');
     if (original !== strict) await writeFile(join(stage, name), strict);
   }
-  const parserAndEngine = Buffer.concat([Buffer.from(
-    'function parseEmuCatJSON(s) { return JSON.parse(s[0] === "(" && s.endsWith(")") ? s.slice(1, -1) : s); }\n'
-  ), recipe['engine-hooks.js']]);
-  await writeFile(join(stage, hook), parserAndEngine);
+  let hooks = recipe['engine-hooks.js'].toString();
+  if (construction) {
+    const names = ['fixtures/schema.json', 'definition.mjs', 'prepare.mjs', 'registry.js'];
+    const [schema, definition, preparation, registry] = await Promise.all(names.map(name =>
+      readFile(join(root, 'construction', name), 'utf8')));
+    const end = '\n})();';
+    assert.equal(hooks.split(end).length, 2, 'Unexpected engine hook closure');
+    const javascript = (definition + '\n' + preparation).replace(/^import .*;\r?\n|^export /gm, '');
+    hooks = hooks.replace(end, () => `\nconst constructionSchema = JSON.parse(${JSON.stringify(schema)});\n${javascript}\n${registry}${end}`);
+  }
+  await writeFile(join(stage, hook),
+    'function parseEmuCatJSON(s) { return JSON.parse(s[0] === "(" && s.endsWith(")") ? s.slice(1, -1) : s); }\n' + hooks);
   const gulp = inputs['gulpfile.js'].toString();
   const compilerAnchor = '                  }))                                           // gulp-sourcemaps';
   const siteTasks = '\nlet combineTask = true;';
@@ -115,27 +134,35 @@ try {
     .replace(/\r\n/g, '\n').replace(/\n\/\/# sourceMappingURL=[^\n]+\n?$/, '\n');
   assert(bundle.length > 100_000 && !/\beval\s*\(|\bnew Function\s*\(|sourceMappingURL=/.test(bundle),
     'Unexpected executable legacy parser or sourcemap in runtime');
-  const files = {
-    'LICENSE.txt': inputs['LICENSE.txt'], 'pcx86.js': Buffer.from(bundle),
-    ...Object.fromEntries(artifacts.filter(name => name in recipe).map(name => [name, recipe[name]])),
-  };
-  const result = {
-    schemaVersion: 2, engine: 'pcx86', release, sourceRepository: 'davidfriscia/pcjs', sourceCommit,
-    engineVersion: '2.30', bridgeProtocol: 2, adapterCompatibility: 2, profiles,
-    toolchain, recipe: { id: recipeId, sha256: digestEntries(recipe) }, lockSha256: sha256(recipe['package-lock.json']),
-    inputsSha256: digestEntries(inputs),
-    artifacts: Object.fromEntries(artifacts.map(name => [name, { size: files[name].length, sha256: sha256(files[name]) }])),
-    qualification, license: 'LICENSE.txt', notice: 'NOTICE.txt',
-  };
-  const archive = pack(result, files);
-  await mkdir(output);
-  for (const [name, data] of Object.entries({ ...files, 'manifest.json': archive.manifest })) {
-    await writeFile(join(output, name), data, { flag: 'wx' });
+  if (construction) {
+    assert(bundle.includes('emuCatPCx86ConstructionHarness'), 'Generic harness export was not retained');
+    await mkdir(output);
+    await writeFile(join(output, 'pcx86.js'), bundle, { flag: 'wx' });
+    console.log(`Construction harness pcx86.js: SHA-256 ${sha256(bundle)}`);
+  } else {
+    assert(!bundle.includes('emuCatPCx86ConstructionHarness'), 'Generic harness leaked into ABI 2 build');
+    const files = {
+      'LICENSE.txt': inputs['LICENSE.txt'], 'pcx86.js': Buffer.from(bundle),
+      ...Object.fromEntries(artifacts.filter(name => name in recipe).map(name => [name, recipe[name]])),
+    };
+    const result = {
+      schemaVersion: 2, engine: 'pcx86', release, sourceRepository: 'davidfriscia/pcjs', sourceCommit,
+      engineVersion: '2.30', bridgeProtocol: 2, adapterCompatibility: 2, profiles,
+      toolchain, recipe: { id: recipeId, sha256: digestEntries(recipe) }, lockSha256: sha256(recipe['package-lock.json']),
+      inputsSha256: digestEntries(inputs),
+      artifacts: Object.fromEntries(artifacts.map(name => [name, { size: files[name].length, sha256: sha256(files[name]) }])),
+      qualification, license: 'LICENSE.txt', notice: 'NOTICE.txt',
+    };
+    const archive = pack(result, files);
+    await mkdir(output);
+    for (const [name, data] of Object.entries({ ...files, 'manifest.json': archive.manifest })) {
+      await writeFile(join(output, name), data, { flag: 'wx' });
+    }
+    const name = `${release}.tar`;
+    await writeFile(join(output, name), archive.bytes, { flag: 'wx' });
+    await writeFile(join(output, `${name}.sha256`), `${sha256(archive.bytes)}  ${name}\n`, { flag: 'wx' });
+    console.log(`${name}: ${archive.bytes.length} bytes, SHA-256 ${sha256(archive.bytes)}`);
   }
-  const name = `${release}.tar`;
-  await writeFile(join(output, name), archive.bytes, { flag: 'wx' });
-  await writeFile(join(output, `${name}.sha256`), `${sha256(archive.bytes)}  ${name}\n`, { flag: 'wx' });
-  console.log(`${name}: ${archive.bytes.length} bytes, SHA-256 ${sha256(archive.bytes)}`);
 } finally {
   await rm(stage, { recursive: true, force: true });
 }

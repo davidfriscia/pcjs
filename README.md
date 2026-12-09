@@ -36,6 +36,7 @@ Topics covered in the repository itself include:
   - [PCjs File Images](/tools/fileimage/)
   - [PCjs Archive Utility](/tools/dx/)
   - [PCjs Machine Utility](/tools/pc/)
+  - [EmuCat PCx86 Runtime Build and Qualification](tools/emucat-runtime/README.md)
 
 ### License
 
