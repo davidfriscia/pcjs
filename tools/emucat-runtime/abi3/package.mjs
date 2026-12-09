@@ -20,7 +20,7 @@ export function canonicalProfile(profile) {
   return canonical(body);
 }
 
-export function signedProfile() {
+export function digestProfile() {
   const profile = productionProfile();
   return { ...profile, sha256: sha256(canonicalProfile(profile)) };
 }
@@ -40,7 +40,7 @@ export function packAbi3(manifest, files) {
   assert.equal(manifest.bridgeProtocol, 3);
   assert.equal(manifest.adapterCompatibility, 3);
   assert.deepEqual(manifest.constructionVersions, [1]);
-  assert.deepEqual(manifest.constructionProfile, signedProfile());
+  assert.deepEqual(manifest.constructionProfile, digestProfile());
   assert.equal(manifest.constructionProfile.sha256, sha256(canonicalProfile(manifest.constructionProfile)));
   assert.equal(manifest.buildMode, manifest.release.endsWith('-preview') ? 'integration-preview' : 'production');
   keys(manifest.toolchain, Object.keys(toolchain));

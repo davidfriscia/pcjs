@@ -8,7 +8,7 @@ import {
   artifacts, baseline, pack, profiles, qualification, recipeId, releasePattern, sha256, toolchain,
 } from './package-runtime.mjs';
 import { wire } from './abi3/contract.mjs';
-import { packAbi3, runtimeFiles, signedProfile } from './abi3/package.mjs';
+import { digestProfile, packAbi3, runtimeFiles } from './abi3/package.mjs';
 import { engineBaseline } from './construction/definition.mjs';
 
 const root = fileURLToPath(new URL('./', import.meta.url));
@@ -148,7 +148,7 @@ try {
       assert.equal(hooks.split(legacy).length, 2, 'Unexpected legacy export');
       assert.equal(harness.split(development).length, 2, 'Unexpected harness export');
       hooks = hooks.split(legacy)[0] + end;
-      const identity = { protocol: 3, adapter: 3, release, profileSha256: signedProfile().sha256 };
+      const identity = { protocol: 3, adapter: 3, release, profileSha256: digestProfile().sha256 };
       registry = harness.split(development)[0] + stripModules(recipe['abi3/validate.mjs'].toString()) +
         recipe['abi3/bridge.js'].toString() +
         `\nstartProductionBridge(JSON.parse(${JSON.stringify(JSON.stringify(identity))}), JSON.parse(${JSON.stringify(JSON.stringify(wire))}));`;
@@ -197,7 +197,7 @@ try {
       [name, { size: files[name].length, sha256: sha256(files[name]) }]));
     const result = abi3 ? {
       schemaVersion: 3, engine: 'pcx86', engineVersion: '2.30', engineBaseline, sourceRepository: 'davidfriscia/pcjs', sourceCommit,
-      release, bridgeProtocol: 3, adapterCompatibility: 3, constructionVersions: [1], constructionProfile: signedProfile(),
+      release, bridgeProtocol: 3, adapterCompatibility: 3, constructionVersions: [1], constructionProfile: digestProfile(),
       buildMode: abi3Preview ? 'integration-preview' : 'production',
       toolchain: abi3Preview ? { ...toolchain, node: process.versions.node, npm: npmVersion,
         platform: `${process.platform}-${process.arch}`, java: javaRuntime } : toolchain,

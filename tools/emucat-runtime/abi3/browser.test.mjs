@@ -49,12 +49,14 @@ function topology(actual, definition) {
     definition.components.filter(row => ['mouse', 'serial', 'parallel'].includes(row.type))
       .map(({ id, type, serial, adapter }) => [id, type, serial ?? adapter]));
   assert.equal(actual.floppy.id, part(definition, 'fdc').id);
-  assert.deepEqual(actual.floppy.slots.map(({ selected, ...slot }) => slot), part(definition, 'fdc').slots);
+  assert.deepEqual(actual.floppy.slots.map(({ selected, ...slot }) => slot),
+    part(definition, 'fdc').slots.map(({ id, capacityKiB }) => ({ id, capacityKiB })));
   const hdc = part(definition, 'hdc');
   if (!hdc) assert.equal(actual.hardDisk, null);
   else {
     for (const key of ['id', 'model', 'interface', 'table']) assert.equal(actual.hardDisk[key], hdc[key]);
-    assert.deepEqual(actual.hardDisk.slots.map(({ selected, ...slot }) => slot), hdc.slots);
+    assert.deepEqual(actual.hardDisk.slots.map(({ selected, ...slot }) => slot),
+      hdc.slots.map(({ index, constraint }) => ({ index, constraint })));
   }
 }
 

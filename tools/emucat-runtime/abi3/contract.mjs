@@ -132,20 +132,48 @@ export const wire = {
 };
 
 export function protocolSchema() {
+  const reference = name => ({ '$ref': `#/$defs/${name}` });
+  const definitions = { ...envelopes, errorBody: wire.error };
+  const requests = [], replies = [], commands = {};
+  for (const [name, spec] of Object.entries(wire.commands)) {
+    const request = `${name}Request`, reply = `${name}Reply`;
+    definitions[`${name}Payload`] = spec.payload;
+    definitions[`${name}Result`] = spec.result === status ? reference('activeStatus') : spec.result;
+    definitions[request] = obj({ ...envelopes.request.properties, command: one(name), payload: reference(`${name}Payload`) });
+    definitions[reply] = obj({ ...envelopes.success.properties, result: reference(`${name}Result`) });
+    requests.push(reference(request));
+    replies.push(reference(reply));
+    commands[name] = { states: spec.states, request: reference(request), response: reference(reply) };
+  }
+  definitions.activeStatus = status;
+  definitions.error = obj({ ...envelopes.error.properties, error: reference('errorBody') });
   return {
     '$schema': 'https://json-schema.org/draft/2020-12/schema',
     'title': 'PCjs ABI 3 envelopes (structured-clone extensions required)',
-    'oneOf': [...Object.values(wire.envelopes).slice(0, 2),
-      ...Object.entries(wire.commands).map(([name, spec]) =>
-        obj({ ...envelopes.request.properties, command: one(name), payload: spec.payload })),
-      obj({ ...envelopes.success.properties, result: either(...new Set(Object.values(wire.commands).map(spec => spec.result))) }),
-      obj({ ...envelopes.error.properties, error: wire.error })],
+    '$defs': definitions,
+    'anyOf': [reference('connect'), reference('ready'), ...requests, ...replies, reference('error')],
     'x-pcjs-deadlinesMs': wire.deadlines,
-    'x-pcjs-commands': wire.commands,
+    'x-pcjs-commands': commands,
   };
 }
 
 export function profileSchema() {
   return { '$schema': 'https://json-schema.org/draft/2020-12/schema', title: 'PCx86 2.30 ABI 3 capability profile v1',
     ...obj({ ...Object.fromEntries(Object.entries(profile).map(([key, value]) => [key, { const: value }])), sha256: sha }) };
+}
+
+export function manifestSchema() {
+  const artifact = obj({ size: int(1, 2 * 1024 * 1024), sha256: sha });
+  const version = text('^[ -~]{1,80}$', 80);
+  return { '$schema': 'https://json-schema.org/draft/2020-12/schema', title: 'PCx86 runtime manifest 3',
+    ...obj({ schemaVersion: one(3), engine: one('pcx86'), engineVersion: one('2.30'),
+      engineBaseline: one('3f4b8fb08c8552256623b9ab93916beda1fa375c'), sourceRepository: one('davidfriscia/pcjs'),
+      sourceCommit: commit, release, bridgeProtocol: one(3), adapterCompatibility: one(3), constructionVersions: list(one(1), 1, 1),
+      constructionProfile: { '$ref': './profile.schema.json' },
+      buildMode: one('integration-preview', 'production'),
+      toolchain: obj({ node: version, npm: version, platform: one('linux-x64', 'win32-x64'), java: version,
+        gulp: one('5.0.1'), gulpCli: one('3.1.0'), closure: one('20260128.0.0'), closureBackend: one('java') }),
+      recipe: obj({ id: one('pcjs-emucat-gulp-advanced-v3'), sha256: sha }), lockSha256: sha, inputsSha256: sha,
+      artifacts: obj(Object.fromEntries(['LICENSE.txt', 'NOTICE.txt', 'pcx86.js', 'runtime.css', 'runtime.html']
+        .map(name => [name, artifact]))), license: one('LICENSE.txt'), notice: one('NOTICE.txt') }) };
 }

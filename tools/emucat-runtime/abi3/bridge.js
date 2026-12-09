@@ -86,10 +86,11 @@ function startProductionBridge(identity, wire) {
         'irq': row['irq'], 'switches': row['switches'] ?? null, 'fontOffsets': row['fontOffsets'] ?? [] })),
       'peripherals': native['peripherals'].map(row => ({ ...row, 'type': parts.find(part => part['id'] === row['id'])['type'] })),
       'floppy': { 'id': native['floppy']['id'], 'slots': native['floppy']['slots'].map((slot, i) => ({
-        ...slot, 'selected': native['floppy']['selected'][i],
+        'id': slot['id'], 'capacityKiB': slot['capacityKiB'], 'selected': native['floppy']['selected'][i],
       })) },
       'hardDisk': native['hardDisk'] && { ...native['hardDisk'], 'slots': native['hardDisk']['slots'].map(slot => ({
-        ...slot, 'selected': slot['selected'] && { ...slot['selected'], 'readOnly': false },
+        'index': slot['index'], 'constraint': slot['constraint'],
+        'selected': slot['selected'] && { ...slot['selected'], 'readOnly': false },
       })) },
     };
   }
