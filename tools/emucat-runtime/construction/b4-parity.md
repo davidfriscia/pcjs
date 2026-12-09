@@ -20,10 +20,10 @@ The synthetic browser suite exercises native power, key make/break and release, 
 pause/resume/stop, floppy insertion/ejection, disposal, empty HDC semantics, and selected XT/AT
 geometry and capture. It also exercises busy incomplete AT PIO, completed and aborted XT DMA,
 an FDC DMA write with exact stopped capture and refusal of invalid replacement, and invalid assets
-before construction. Capture mechanics are not L3. The immutable published ABI 2
-archive was independently verified and passed its existing two regression tests. It was not rebuilt
-as a Windows release or replaced. B2's AT reference behavior remains in the unchanged legacy path;
-the existing ABI 1 rollback artifact and real PC-DOS 3.30 suite were not rerun.
+before construction. Capture mechanics are not L3. The immutable published ABI 1 and ABI 2 archives were independently
+verified and each passed its two historical regression tests, including the relevant compiled browser
+gate. Neither archive was rebuilt as a Windows release or replaced. The real PC-DOS 3.30 suite was not
+rerun. See the [completion report](completion-report.md) for the exact revisions and evidence.
 
 ## Additional data-only configuration
 
