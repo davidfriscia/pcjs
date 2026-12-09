@@ -156,7 +156,7 @@ its native operation. `display` returns
 `{id,adapter,monitor,mode,address,apertureBytes,width,height,presentationWidth,presentationHeight}`.
 `adapter`, nullable `monitor` and nullable `mode` are native PCx86 numeric values, not host UI enums.
 `width` and `height` are native framebuffer dimensions; the configured presentation dimensions
-are separate. Before native mapping, the window address may be null with a zero aperture; the
+are separate. A zero aperture means no native mapping; its address can be zero or null, and the
 screen may be blank. PNG is encoded from the requested native presentation canvas (which includes
 text rendering), with its presentation dimensions and MIME `image/png`. No DOM handles, clipboard,
 fullscreen API, pointer lock or focus capture are exported. The app controls aspect ratio and UI.
@@ -224,7 +224,8 @@ There is no in-band cancellation or retry of operations whose completion is unce
 | One active operation, cancellable by removing the window | Define recoverable invalid payload/lifecycle behavior, terminal sequence/overlap faults and both endpoint deadlines. No wire cancel or in-document restart. |
 
 These finalizations apply only to `3/3`; there was no published B3 adapter. See the
-[fixtures](fixtures.json), [architecture](architecture.md), and [handoff](handoff.md).
+[fixtures](fixtures.json), [effective initialization example](effective.example.json),
+[architecture](architecture.md), and [handoff](handoff.md).
 In the fixtures, replace `definitionFixture`/`definitionDigest` with the verified definition object
 as `definition`. Replace each `bufferFixture` with a `buffer` of `decoded.bytes` zero bytes;
 `reset-loop` additionally sets `EB FE` at offsets `length-16` and `length-15`. The `originalSha256`

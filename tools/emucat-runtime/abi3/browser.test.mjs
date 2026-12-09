@@ -608,7 +608,7 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
     await page.evaluate(() => window.vm.command('dispose'));
   });
 
-  await t.test('partial native initialization is terminal; port closure removes live presentation', async () => {
+  await t.test('partial initialization, pagehide and parent cancellation retire the document', async () => {
     await page.evaluate(async () => {
       const vm = await window.newFrame();
       await vm.connect();
@@ -627,8 +627,13 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
     const activeURL = await page.evaluate(() => window.vm.iframe.src);
     frame = page.frames().find(frame => frame.url() === activeURL);
     await frame.locator('#guest canvas').waitFor({ state: 'attached', timeout: 3_000 });
-    await page.evaluate(() => window.vm.port.close());
+    // Closing a port alone is not observable in every browser. Exercise the runtime lifecycle
+    // hook separately, then perform the adapter's mandatory close-and-remove cancellation.
+    await frame.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
     await frame.locator('#guest canvas').waitFor({ state: 'detached', timeout: 3_000 });
+    assert.equal(await page.evaluate(() => window.vm.send('status', null, { ms: 150 })), null);
+    await page.evaluate(() => window.vm.close());
+    assert.equal(page.frames().some(frame => frame.url() === activeURL), false);
   });
 
   await t.test('host and runtime deadlines retire stale sessions and suppress late encodes', async () => {

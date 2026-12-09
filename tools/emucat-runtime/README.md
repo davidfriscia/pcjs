@@ -13,9 +13,9 @@ do not change this production bridge, archive, or qualification.
 
 The separate [ABI 3 production bridge](abi3/wire.md) is available as an
 [unqualified Linux integration preview](abi3/build.md). See its
-[architecture](abi3/architecture.md), [verification](abi3/verification.md) and
-[EmuCat handoff](abi3/handoff.md). The remainder of this page describes the
-existing ABI 2 recipe and ABI 1 history.
+[architecture](abi3/architecture.md), [verification](abi3/verification.md),
+[completion report](abi3/completion-report.md) and [EmuCat handoff](abi3/handoff.md).
+The remainder of this page describes the existing ABI 2 recipe and ABI 1 history.
 
 ## Build and qualify
 
