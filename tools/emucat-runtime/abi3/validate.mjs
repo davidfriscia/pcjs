@@ -19,7 +19,7 @@ export function matchWire(rule, value) {
   case 'array':
     return Array.isArray(value) && value.length >= (rule['minItems'] ?? 0) && value.length <= rule['maxItems'] &&
       Object.keys(value).length === value.length &&
-      [...value].every((item, i) => Object.hasOwn(value, i) && matchWire(rule['prefixItems']?.[i] ?? rule['items'], item));
+      [...value].every((item, i) => Object.hasOwn(value, String(i)) && matchWire(rule['prefixItems']?.[i] ?? rule['items'], item));
   case 'integer':
     return Number.isSafeInteger(value) && !Object.is(value, -0) && value >= rule['minimum'] && value <= rule['maximum'];
   case 'string':

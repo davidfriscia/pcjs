@@ -283,7 +283,7 @@ export function prepareFloppy(fdc, index, input, transfer = undefined) {
     'bytes': rawMedia(selected['bytes'], shape, transfer), 'chs': shape };
 }
 
-function prepareMedia(definition, input, transfer) {
+function prepareMedia(definition, input, transfer = undefined) {
   const data = dataRecord(input, ['floppies', 'hardDisks']);
   const fdc = definition['components'].find(p => p['type'] === 'fdc');
   const hdc = definition['components'].find(p => p['type'] === 'hdc');

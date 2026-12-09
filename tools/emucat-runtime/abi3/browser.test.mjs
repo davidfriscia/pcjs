@@ -1,0 +1,519 @@
+import assert from 'node:assert/strict';
+import { readFile, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { chromium } from 'playwright';
+import { diskGeometry, requiredCapabilities, verifyDefinition } from '../construction/definition.mjs';
+import { checkCapabilities } from '../construction/prepare.mjs';
+import { fixture, floppyMedium, hardMedium, part, rehash, requestFor, sha } from '../construction/test-data.mjs';
+import { runtimeFiles } from './package.mjs';
+import { wire } from './contract.mjs';
+import { matchWire } from './validate.mjs';
+
+const directory = process.env.PCJS_ABI3_TEST_DIR;
+const inventoryFile = process.env.PCJS_CONSTRUCTION_INVENTORY;
+
+function payload(request) {
+  const media = ({ bytes, ...row }) => ({ ...row, length: bytes.byteLength, marker: new Uint8Array(bytes)[128] });
+  return { definition: request.definition,
+    firmware: request.firmware.map(({ buffer, ...row }) => ({ ...row, data: Array.from(new Uint8Array(buffer)) })),
+    media: { floppies: request.media.floppies.map(row => row && media(row)),
+      hardDisks: request.media.hardDisks.map(row => row && media(row)) } };
+}
+
+function program(request, bytes) {
+  const bios = request.firmware.find(row => row.role === 'bios');
+  const rom = new Uint8Array(bios.buffer);
+  const segment = request.definition.components.find(row => row.role === 'bios').address >> 4;
+  rom.set(bytes);
+  rom.set([0xea, 0, 0, segment & 255, segment >> 8], rom.length - 16);
+  bios.decoded.sha256 = bios.originalSha256 = sha(rom);
+}
+
+function topology(actual, definition) {
+  const parts = type => definition.components.filter(row => row.type === type);
+  assert.deepEqual(actual.components, definition.components.map(({ id, type }) => ({ id, type })));
+  assert.deepEqual(actual.cpu, { model: part(definition, 'cpu').model, hz: part(definition, 'cpu').hz, running: false });
+  assert.equal(actual.busWidth, part(definition, 'bus').addressBits);
+  for (const key of ['model', 'monitor', 'speaker', 'sw1', 'sw2'])
+    assert.equal(actual.chipset[key], part(definition, 'chipset')[key] ?? null);
+  assert.deepEqual(actual.memory.map(({ id, address, bytes, role, allocation }) => [id, address, bytes, role, allocation]),
+    parts('ram').map(({ id, address, length, role, allocation }) => [id, address, length, role, allocation]));
+  assert.deepEqual(actual.roms.map(({ id, address, bytes, aliases, notify, firmware }) => [id, address, bytes, aliases, notify, firmware]),
+    parts('rom').map(({ id, address, length, aliases, notify, firmware }) => [id, address, length, aliases, notify ?? null, firmware]));
+  assert.deepEqual(actual.displays.map(({ id, model, memoryBytes }) => [id, model, memoryBytes]),
+    parts('video').map(({ id, model, memoryBytes }) => [id, model, memoryBytes]));
+  assert.equal(actual.keyboard.model, part(definition, 'keyboard').model);
+  assert.deepEqual(actual.peripherals.map(({ id, type, serial, adapter }) => [id, type, serial ?? adapter]),
+    definition.components.filter(row => ['mouse', 'serial', 'parallel'].includes(row.type))
+      .map(({ id, type, serial, adapter }) => [id, type, serial ?? adapter]));
+  assert.equal(actual.floppy.id, part(definition, 'fdc').id);
+  assert.deepEqual(actual.floppy.slots.map(({ selected, ...slot }) => slot), part(definition, 'fdc').slots);
+  const hdc = part(definition, 'hdc');
+  if (!hdc) assert.equal(actual.hardDisk, null);
+  else {
+    for (const key of ['id', 'model', 'interface', 'table']) assert.equal(actual.hardDisk[key], hdc[key]);
+    assert.deepEqual(actual.hardDisk.slots.map(({ selected, ...slot }) => slot), hdc.slots);
+  }
+}
+
+async function serve(handler, cleanup) {
+  const server = createServer(handler);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  cleanup(() => server.close());
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
+  skip: !directory && 'Set PCJS_ABI3_TEST_DIR to the packaged ABI 3 integration preview', timeout: 240_000,
+}, async t => {
+  const manifest = JSON.parse(await readFile(join(directory, 'manifest.json'), 'utf8'));
+  const identity = { protocol: 3, adapter: 3, release: manifest.release, profileSha256: manifest.constructionProfile.sha256 };
+  const files = new Map(await Promise.all(runtimeFiles.map(async name => [name, await readFile(join(directory, name))])));
+  const requests = [];
+  const app = await serve((req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.end('<!doctype html><title>ABI 3 test adapter</title>');
+  }, t.after.bind(t));
+  const runtime = await serve((req, res) => {
+    requests.push(req.url);
+    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; " +
+      `frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors ${app}`);
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const name = req.url.slice(1);
+    if (!files.has(name)) return res.writeHead(404).end();
+    res.setHeader('Content-Type', { 'runtime.html': 'text/html', 'runtime.css': 'text/css',
+      'pcx86.js': 'text/javascript' }[name] ?? 'text/plain');
+    res.end(files.get(name));
+  }, t.after.bind(t));
+  const browser = await chromium.launch(process.env.PCJS_CHROMIUM_PATH ? { executablePath: process.env.PCJS_CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const exceptions = [];
+  page.on('pageerror', error => exceptions.push(String(error)));
+  await page.goto(app);
+  await page.evaluate(({ runtime, identity }) => {
+    const getNonce = () => [...crypto.getRandomValues(new Uint8Array(16))].map(n => n.toString(16).padStart(2, '0')).join('');
+    window.newFrame = async ({ sandbox = 'allow-scripts allow-same-origin', configuredOrigin = location.origin } = {}) => {
+      window.vm?.close();
+      const iframe = document.createElement('iframe');
+      iframe.setAttribute('sandbox', sandbox);
+      iframe.referrerPolicy = 'origin';
+      const session = getNonce();
+      iframe.src = `${runtime}/runtime.html#${new URLSearchParams({ parentOrigin: configuredOrigin, session })}`;
+      const loaded = new Promise(resolve => iframe.addEventListener('load', resolve, { once: true }));
+      document.body.append(iframe);
+      await loaded;
+      const envelope = { type: 'pcjs-connect', ...identity, session };
+      let id = 0, port;
+      const reply = (channel, ms) => new Promise(resolve => {
+        const done = value => {
+          clearTimeout(timer);
+          channel.removeEventListener('message', onmessage);
+          resolve(value);
+        };
+        const onmessage = event => done(event.ports.length ? { unexpectedPorts: true } : event.data);
+        const timer = setTimeout(() => done(null), ms);
+        channel.addEventListener('message', onmessage);
+      });
+      const vm = {
+        iframe, envelope,
+        async connect({ delta = {}, count = 1, target = runtime, wait = 2000, source } = {}) {
+          const channels = [new MessageChannel(), new MessageChannel()];
+          const channel = channels[0].port1;
+          channel.start();
+          const expected = reply(channel, wait);
+          const event = { ...envelope, ...delta };
+          const ports = channels.slice(0, count).map(row => row.port2);
+          if (source) source(iframe.contentWindow, event, target, ports);
+          else iframe.contentWindow.postMessage(event, target, ports);
+          const message = await expected;
+          if (message?.type === 'pcjs-ready') port = channel;
+          else channel.close();
+          return message;
+        },
+        get port() { return port; },
+        send(command, value = null, { overrides = {}, transfer = [], ms = 3000 } = {}) {
+          const request = { id: ++id, session, command, payload: value, ...overrides };
+          const response = reply(port, ms);
+          port.postMessage(request, transfer);
+          return response;
+        },
+        async command(command, value = null, options) {
+          const message = await vm.send(command, value, options);
+          if (!message || message.id !== id || message.session !== session || typeof message.ok !== 'boolean')
+            throw Error(`Invalid or late response for ${command}`);
+          if (!message.ok) throw Object.assign(Error(message.error.message), message.error);
+          return message.result;
+        },
+        async initialize(input, alter) {
+          const inflate = ({ length, marker, ...rest }) => {
+            const bytes = new Uint8Array(length);
+            bytes[128] = marker;
+            return { ...rest, bytes: bytes.buffer };
+          };
+          const value = { definition: input.definition,
+            firmware: input.firmware.map(({ data, ...row }) => ({ ...row, buffer: Uint8Array.from(data).buffer })),
+            media: { floppies: input.media.floppies.map(row => row && inflate(row)),
+              hardDisks: input.media.hardDisks.map(row => row && inflate(row)) } };
+          alter?.(value);
+          const transfer = [...new Set([...value.firmware.map(row => row.buffer),
+            ...[...value.media.floppies, ...value.media.hardDisks].filter(Boolean).map(row => row.bytes)])]
+            .filter(buffer => buffer instanceof ArrayBuffer && buffer.byteLength);
+          const result = vm.command('initialize', value, { transfer, ms: 30_000 });
+          if (transfer.some(buffer => buffer.byteLength !== 0)) throw Error('Ownership was not transferred');
+          return result;
+        },
+        close() {
+          port?.close();
+          iframe.remove();
+        },
+      };
+      window.vm = vm;
+      return vm;
+    };
+  }, { runtime, identity });
+
+  const pc = fixture('ibm-pc-5150');
+  const input = payload(requestFor(pc));
+  await t.test('CSP, sandbox, authenticated parent, exact pairing and one-port acceptance', async () => {
+    const results = await page.evaluate(async identity => {
+      await window.newFrame({ configuredOrigin: 'http://127.0.0.1:1' });
+      const wrongOriginConfig = await window.vm.connect({ wait: 150 });
+      await window.newFrame({ sandbox: 'allow-scripts' });
+      const opaqueOrigin = await window.vm.connect({ wait: 150 });
+      const vm = await window.newFrame();
+      const sibling = document.createElement('iframe');
+      document.body.append(sibling);
+      // Evaluate in the sibling's realm: origin matches, source window does not.
+      const script = sibling.contentDocument.createElement('script');
+      script.textContent = 'window.sendTo = (frame, msg, target, ports) => frame.postMessage(msg, target, ports);';
+      sibling.contentDocument.body.append(script);
+      const failures = [];
+      for (const options of [
+        { count: 0 }, { count: 2 }, { delta: { adapter: 2 } }, { delta: { protocol: 2 } },
+        { delta: { release: `${identity.release}-bad` } }, { delta: { profileSha256: '0'.repeat(64) } },
+        { delta: { session: 'f'.repeat(32) } }, { delta: { session: 'no' } }, { delta: { extra: true } },
+        { target: location.origin }, { source: sibling.contentWindow.sendTo },
+      ]) failures.push(await vm.connect({ ...options, wait: 140 }));
+      sibling.remove();
+      const ready = await vm.connect();
+      const sandbox = [...vm.iframe.sandbox].sort();
+      const isolated = vm.iframe.contentDocument === null;
+      const duplicate = await vm.connect({ wait: 150 });
+      const status = await vm.command('status');
+      return { wrongOriginConfig, opaqueOrigin, failures, ready, expected: { ...vm.envelope, type: 'pcjs-ready' },
+        sandbox, isolated, duplicate, status };
+    }, identity);
+    assert.equal(results.wrongOriginConfig, null);
+    assert.equal(results.opaqueOrigin, null);
+    assert(results.failures.every(row => row === null));
+    assert.deepEqual(results.ready, results.expected);
+    assert.deepEqual(results.status, { state: 'transport-ready' });
+    assert.deepEqual(results.sandbox, ['allow-same-origin', 'allow-scripts']);
+    assert.equal(results.duplicate, null);
+    assert(results.isolated);
+    const runtimeFrame = page.frames().find(frame => frame.url().startsWith(runtime));
+    const isolation = await runtimeFrame.evaluate(async () => {
+      let parentDenied = false;
+      try { void parent.document; } catch { parentDenied = true; }
+      const connected = await fetch('/denied').then(() => true, () => false);
+      return { parentDenied, connected, harness: 'emuCatPCx86ConstructionHarness' in window, legacy: 'emuCatPCx86' in window };
+    });
+    assert.deepEqual(isolation, { parentDenied: true, connected: false, harness: false, legacy: false });
+    const outsider = await browser.newPage();
+    await outsider.goto('about:blank');
+    const blocked = await outsider.evaluate(async url => {
+      const iframe = document.createElement('iframe');
+      iframe.src = url;
+      const loaded = new Promise(resolve => iframe.onload = resolve);
+      document.body.append(iframe);
+      await loaded;
+      return iframe.contentDocument === null;
+    }, `${runtime}/runtime.html`);
+    assert(blocked);
+    assert(!outsider.frames().some(frame => frame.url().startsWith(runtime)), 'frame-ancestors did not block the outsider');
+    await outsider.close();
+  });
+
+  await t.test('production initialization, ordered commands, rendering, input and logical stop', async () => {
+    const result = await page.evaluate(async input => {
+      const vm = await window.newFrame();
+      await vm.connect();
+      const refuse = name => vm.command(name).catch(error => error.code);
+      const beforeStart = await refuse('start');
+      const ready = await vm.initialize(input);
+      const repeatedInit = await refuse('initialize');
+      const started = await vm.command('start');
+      const sequence = [[0x2a], [0x1e], [0x9e], [0xaa]];
+      for (const scan of sequence) await vm.command('scan', scan);
+      const invalidScan = await vm.command('scan', [0xff]).catch(error => error.code);
+      await vm.command('releaseAll');
+      const screen = await vm.command('display', { display: null });
+      const image = await vm.command('screenshot', { display: null });
+      const png = [...new Uint8Array(await image.png.slice(0, 8).arrayBuffer())];
+      const paused = await vm.command('pause');
+      const resumed = await vm.command('resume');
+      const stopped = await vm.command('stop');
+      const repeatedStop = await vm.command('stop');
+      const reset = await vm.command('reset');
+      return { beforeStart, ready, repeatedInit, started, invalidScan, screen, png, paused, resumed, stopped, repeatedStop, reset };
+    }, input);
+    assert(matchWire(wire.commands.initialize.result, result.ready));
+    topology(result.ready.effective, pc);
+    assert.equal(result.beforeStart, 'invalid-state');
+    assert.equal(result.repeatedInit, 'invalid-state');
+    assert.equal(result.invalidScan, 'invalid-input');
+    assert.equal(result.started.running, true);
+    assert.equal(result.resumed.running, true);
+    assert.equal(result.paused.running, false);
+    assert.equal(result.stopped.state, 'paused');
+    assert.deepEqual(result.repeatedStop, result.stopped);
+    assert.equal(result.reset.state, 'paused');
+    assert.deepEqual(result.png, [137, 80, 78, 71, 13, 10, 26, 10]);
+    const runtimeFrame = page.frames().find(frame => frame.url().startsWith(runtime));
+    assert.deepEqual(await runtimeFrame.locator('#guest canvas').evaluate(canvas => [canvas.width, canvas.height]),
+      [result.screen.width, result.screen.height]);
+    assert.deepEqual(await page.evaluate(() => window.vm.command('dispose')), { state: 'disposed' });
+  });
+
+  await t.test('protocol faults are terminal; overlap and cancellation suppress late callbacks', async () => {
+    const cases = await page.evaluate(async input => {
+      const cases = [];
+      for (const name of ['replay', 'skip', 'wrong-session', 'unknown', 'malformed', 'invalid-payload', 'overlap', 'cancel']) {
+        const vm = await window.newFrame();
+        await vm.connect();
+        let result;
+        switch (name) {
+        case 'replay':
+          await vm.command('status');
+          result = await vm.send('status', null, { overrides: { id: 1 } });
+          break;
+        case 'skip': result = await vm.send('status', null, { overrides: { id: 5 } }); break;
+        case 'wrong-session':
+          result = await vm.send('status', null, { overrides: { session: '0'.repeat(32) }, ms: 140 });
+          break;
+        case 'unknown': result = await vm.send('unknown'); break;
+        case 'malformed': result = await vm.send('status', null, { overrides: { extra: true }, ms: 140 }); break;
+        case 'invalid-payload': result = await vm.send('status', {}); break;
+        case 'overlap':
+          await vm.initialize(input);
+          await vm.command('start');
+          // Canvas encoding completes asynchronously; both sends precede the response.
+          result = await Promise.all([vm.send('screenshot', { display: null }), vm.send('status', null, { ms: 300 })]);
+          break;
+        case 'cancel': {
+          const captured = vm.send('initialize', { ...input }, { ms: 140 });
+          vm.close();
+          result = await captured;
+          break;
+        }
+        }
+        const later = name === 'cancel' ? null : await vm.send('status', null, { ms: 140 });
+        cases.push([name, result, later]);
+      }
+      return cases;
+    }, input);
+    const [[, replay, replayLate], [, skip], [, wrong], [, unknown], [, malformed], [, invalid, after], [, overlap], [, cancelled]] = cases;
+    assert.equal(replay.error.code, 'out-of-order');
+    assert.equal(replayLate, null);
+    assert.equal(skip.error.terminal, true);
+    assert.equal(wrong, null);
+    assert.equal(unknown.error.code, 'bad-envelope');
+    assert.equal(malformed, null);
+    assert.equal(invalid.error.terminal, false);
+    assert.equal(after.result.state, 'transport-ready');
+    assert.equal(overlap[0].error.code, 'operation-in-progress');
+    assert.equal(overlap[0].id, 4);
+    assert.equal(cancelled, null);
+  });
+
+  await t.test('asset descriptors, decoded hashes, private buffers, and exact media geometry', async () => {
+    const xt = fixture('ibm-xt-5160'), at = fixture('ibm-at-5170');
+    const withDisk = requestFor(at);
+    withDisk.media.hardDisks[0] = hardMedium(at);
+    const withFloppy = requestFor(xt);
+    withFloppy.media.floppies[0] = floppyMedium(xt);
+    const errors = await page.evaluate(async ({ input, disk, floppy }) => {
+      const cases = [
+        [input, v => { v.definition.digest = '0'.repeat(64); }],
+        [input, v => { v.firmware.pop(); }],
+        [input, v => { v.firmware.push({ ...v.firmware[0] }); }],
+        [input, v => { v.firmware[0].decoded.sha256 = '0'.repeat(64); }],
+        [input, v => { v.firmware[0].buffer = new ArrayBuffer(524289); }],
+        [input, v => { v.firmware[0].consumer = 'wrongConsumer'; }],
+        [input, v => { v.firmware[0].buffer = new ArrayBuffer(8, { maxByteLength: 16 }); }],
+        [floppy, v => { v.media.floppies[0].slot = 'B'; }],
+        [disk, v => { v.media.hardDisks[0].table = 'COMPAQ'; }],
+        [disk, v => { v.media.hardDisks[0].chs = [820, 3, 17, 512]; }],
+        [disk, v => { v.media.hardDisks.reverse(); }],
+      ];
+      const results = [];
+      for (const [base, modify] of cases) {
+        const vm = await window.newFrame();
+        await vm.connect();
+        results.push(await vm.initialize(structuredClone(base), modify).then(() => null, error => [error.code, error.terminal]));
+      }
+      return results;
+    }, { input, disk: payload(withDisk), floppy: payload(withFloppy) });
+    assert.deepEqual(errors, ['digest_mismatch', ...Array(6).fill('asset-integrity'), ...Array(4).fill('media-geometry')]
+      .map(reason => [reason, true]));
+  });
+
+  await t.test('COMPAQ maximum primary HDD and two 1440 KiB floppies; exchange, refused replacement, terminal capture', async () => {
+    const d = fixture('deskpro-386');
+    part(d, 'hdc').slots[0].constraint = { type: 35, chs: diskGeometry('COMPAQ', 35) };
+    part(d, 'fdc').slots.forEach(slot => { slot.capacityKiB = 1440; });
+    const request = requestFor(rehash(d));
+    request.media.hardDisks[0] = hardMedium(request.definition);
+    new Uint8Array(request.media.hardDisks[0].bytes)[128] = 0x95;
+    request.media.floppies = ['A', 'B'].map(slot => floppyMedium(request.definition, slot, 1440));
+    const result = await page.evaluate(async input => {
+      const vm = await window.newFrame();
+      await vm.connect();
+      const effective = (await vm.initialize(input)).effective;
+      await vm.command('start');
+      const controller = effective.floppy.id;
+      const wrong = await vm.command('exchange', { controller: 'notFdc', slot: 'A', medium: null }).catch(e => e.code);
+      const exchange = await vm.command('exchange', { controller, slot: 'A', medium: null });
+      await vm.command('stop');
+      const descriptor = await vm.command('capture', null, { ms: 30_000 });
+      const exports = descriptor.exports.map(({ bytes, ...row }) => ({ ...row, size: bytes.byteLength,
+        marker: new Uint8Array(bytes)[128] }));
+      return { effective, wrong, exchange, state: descriptor.state, exports,
+        late: await vm.send('status', null, { ms: 150 }) };
+    }, payload(request));
+    assert.equal(result.wrong, 'media-geometry');
+    assert.deepEqual(result.exchange.exports, []);
+    assert.equal(result.exchange.status.floppies[0].selected, null);
+    assert.equal(result.exchange.status.floppies[1].selected.readOnly, true);
+    assert.equal(result.state, 'disposed');
+    assert.equal(result.late, null);
+    assert.deepEqual(result.exports, [{ controller: part(d, 'hdc').id, slot: 0, id: 'synthetic-hard',
+      chs: [966, 8, 34, 512], size: 134529024, marker: 0x95 }]);
+  });
+
+  await t.test('native AT PIO busy and XT DMA interrupted writes never yield successful exports', async () => {
+    for (const model of ['ibm-at-5170', 'ibm-xt-5160']) {
+      const at = model === 'ibm-at-5170';
+      const request = requestFor(fixture(model));
+      request.media.hardDisks[0] = hardMedium(request.definition);
+      // AT writes one word of a sector; XT requests a sector with a short DMA count.
+      program(request, at ? [0xba, 0xf2, 1, 0xb0, 1, 0xee, 0x42, 0xee, 0x42, 0x30, 0xc0, 0xee, 0x42, 0xee, 0x42,
+        0xb0, 0xa0, 0xee, 0x42, 0xb0, 0x30, 0xee, 0xba, 0xf0, 1, 0xb8, 0x34, 0x12, 0xef, 0xeb, 0xfe] :
+        [0x30, 0xc0, 0x8e, 0xd8, 0xc6, 0x06, 0, 0x10, 0x42, 0xe6, 0x0c, 0xe6, 0x06, 0xb0, 0x10, 0xe6, 0x06,
+          0xb0, 0xff, 0xe6, 0x07, 0xb0, 0, 0xe6, 0x07, 0x30, 0xc0, 0xe6, 0x82, 0xb0, 0x4b, 0xe6, 0x0b, 0xb0, 3, 0xe6, 0x0a,
+          0xba, 0x22, 3, 0x30, 0xc0, 0xee, 0xba, 0x20, 3, 0xb0, 0x0a, 0xee, 0x30, 0xc0, 0xee, 0xee, 0xee, 0xb0, 1,
+          0xee, 0x30, 0xc0, 0xee, 0x42, 0xec, 0xa8, 0x20, 0x74, 0xfb, 0x4a, 0xec, 0xeb, 0xfe]);
+      const result = await page.evaluate(async ({ input, at }) => {
+        const vm = await window.newFrame();
+        await vm.connect();
+        await vm.initialize(input);
+        await vm.command('start');
+        for (let i = 0; i < 50; i++) {
+          const status = await vm.command('status');
+          if (at ? status.busy : status.aborted) break;
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        const stopped = await vm.command('stop');
+        const refusal = await vm.send('capture');
+        await vm.command('dispose');
+        return { stopped, refusal };
+      }, { input: payload(request), at });
+      assert.equal(at ? result.stopped.busy : result.stopped.aborted, true);
+      assert.equal(result.refusal.ok, false);
+      assert.equal(result.refusal.error.code, at ? 'media-busy' : 'capture-unstable');
+      assert.equal(result.refusal.error.terminal, false);
+      assert(!Object.hasOwn(result.refusal, 'result'));
+    }
+  });
+
+  await t.test('native serial mouse activates only after guest UART setup; bounded input and release', async () => {
+    const request = requestFor(fixture('ibm-at-5170'));
+    program(request, [0xba, 0xfc, 3, 0xb0, 0x0b, 0xee, 0xeb, 0xfe]);
+    const result = await page.evaluate(async input => {
+      const vm = await window.newFrame();
+      await vm.connect();
+      const ready = await vm.initialize(input);
+      await vm.command('start');
+      for (let i = 0; i < 50; i++) {
+        if ((await vm.command('status')).mouseActive) break;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      const moved = await vm.command('mouse', { dx: 5, dy: 6, buttons: 1 });
+      const bounds = await vm.send('mouse', { dx: 128, dy: 0, buttons: 0 });
+      let pressure;
+      for (let i = 0; i < 32 && !pressure; i++) {
+        const result = await vm.send('mouse', { dx: 0, dy: 0, buttons: i % 2 ? 0 : 3 });
+        if (!result.ok) pressure = result.error.code;
+      }
+      await vm.command('releaseAll');
+      await vm.command('dispose');
+      return { supported: ready.operations.find(row => row.command === 'mouse'), moved, bounds, pressure };
+    }, payload(request));
+    assert.equal(result.supported.conditional, 'peripheral.mouse');
+    assert.equal(result.moved.mouseActive, true);
+    assert.equal(result.bounds.error.code, 'invalid-input');
+    assert.equal(result.pressure, 'input-backpressure');
+  });
+
+  const inventory = inventoryFile && JSON.parse(await readFile(inventoryFile, 'utf8'));
+  const baseline = JSON.parse(await readFile(new URL('../construction/b3-inventory-coverage.json', import.meta.url), 'utf8'));
+  const report = [];
+  const rows = inventory ? inventory.results.filter(row => row.definition) :
+    ['ibm-pc-5150', 'ibm-xt-5160', 'ibm-at-5170', 'ibm-xt-ega', 'deskpro-386'].map(name => ({ root: name, definition: fixture(name) }));
+  if (inventory) assert.equal(rows.length, baseline.rows.filter(row => row.digest).length);
+  for (const { root, digest, definition } of rows) {
+    const evidence = { source: root, digest: definition.digest, capability: false, handshake: false, initialization: false,
+      topology: false, execution: false, disposal: false, failure: null };
+    report.push(evidence);
+    await t.test(`native wire: ${root}`, async () => {
+      try {
+        await verifyDefinition(definition);
+        if (inventory) assert.equal(definition.digest, digest);
+        if (inventory) assert.equal(definition.digest, baseline.rows.find(row => row.source === root).digest);
+        checkCapabilities(definition);
+        evidence.capability = true;
+        const result = await page.evaluate(async input => {
+          const vm = await window.newFrame();
+          const outcome = {};
+          try {
+            outcome.handshake = (await vm.connect())?.type === 'pcjs-ready';
+            outcome.initialization = await vm.initialize(input);
+            outcome.start = await vm.command('start');
+            outcome.stop = await vm.command('stop');
+            outcome.disposal = await vm.command('dispose');
+          } catch (error) {
+            outcome.failure = error.code ?? error.message;
+          } finally {
+            vm.close();
+          }
+          return outcome;
+        }, payload(requestFor(definition)));
+        evidence.handshake = result.handshake === true;
+        evidence.initialization = result.initialization?.state === 'ready' && result.initialization.definitionDigest === definition.digest;
+        evidence.execution = result.start?.running === true && result.stop?.state === 'paused' && result.stop.running === false;
+        evidence.disposal = result.disposal?.state === 'disposed';
+        assert.equal(result.failure, undefined);
+        assert(evidence.handshake && evidence.initialization && evidence.execution && evidence.disposal);
+        topology(result.initialization.effective, definition);
+        assert(result.initialization.effective.floppy.slots.every(slot => slot.selected === null));
+        assert(result.initialization.effective.hardDisk?.slots.every(slot => slot.selected === null) ?? true);
+        const expected = manifest.constructionProfile.operations.concat(Object.entries(manifest.constructionProfile.conditionalOperations)
+          .filter(([, cap]) => definition.capabilities.includes(cap)).map(([name]) => name));
+        assert.deepEqual(result.initialization.operations.map(row => row.command), expected);
+        evidence.topology = true;
+      } catch (error) {
+        evidence.failure = error.message;
+        throw error;
+      }
+    });
+  }
+  if (process.env.PCJS_ABI3_EVIDENCE) await writeFile(process.env.PCJS_ABI3_EVIDENCE,
+    `${JSON.stringify({ release: manifest.release, sourceCommit: manifest.sourceCommit, profile: identity.profileSha256,
+      historicalInventory: inventory?.revision ?? null, rows: report }, null, 2)}\n`);
+  assert.deepEqual([...new Set(requests)].sort(), ['/pcx86.js', '/runtime.css', '/runtime.html']);
+  assert.deepEqual(exceptions, []);
+});
