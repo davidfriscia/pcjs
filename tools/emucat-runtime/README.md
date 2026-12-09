@@ -6,6 +6,10 @@ protocol-1 contract remain unchanged.
 Firmware, installation media and private disks are application-managed bytes;
 they are not build inputs, runtime-origin files, or release assets.
 
+The [generic PCx86 construction harness](construction/README.md) is a separate,
+unpackaged development path for Machine Construction Definition v1. It does
+not change this production bridge, archive, or qualification.
+
 ## Build and qualify
 
 Use Windows x64, Git, `tar.exe`, Node **22.22.3**, npm **10.9.8** and the
