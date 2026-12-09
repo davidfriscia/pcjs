@@ -34,7 +34,9 @@ manifest/profile identity and per-file length/hash, archive normalization and ch
 Supply the pin from a trusted source, not from an untrusted archive or its checksum sidecar.
 The [preview pin example](preview-pin.example.json) and [matching manifest](manifest.example.json)
 record the verified build from this increment. The example origin is reserved for documentation;
-the pair is not a production deployment pin.
+the pair is not a production deployment pin. To reproduce the exact pinned archive, build from
+the pin's `sourceCommit`, not the later test and documentation commit. The manifest records
+the checked-out commit even when the compiled bytes are identical.
 Archive entries are regular USTAR files, sorted by name, with mode `0644`, zero uid/gid/time,
 zero-filled padding and two zero end blocks. Only `LICENSE.txt`, `NOTICE.txt`, `manifest.json`,
 `pcx86.js`, `runtime.css` and `runtime.html` are shipped; `.tar.sha256` is external. Engine and

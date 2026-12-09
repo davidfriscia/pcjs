@@ -4,7 +4,7 @@
   "engineVersion": "2.30",
   "engineBaseline": "3f4b8fb08c8552256623b9ab93916beda1fa375c",
   "sourceRepository": "davidfriscia/pcjs",
-  "sourceCommit": "fcbd92299aabf002031dcc62051601e13c29a3e4",
+  "sourceCommit": "6703681b0525efed2bf039c8e61561466174b100",
   "release": "pcx86-emucat-abi3-b41-preview",
   "bridgeProtocol": 3,
   "adapterCompatibility": 3,
@@ -514,7 +514,7 @@
   },
   "recipe": {
     "id": "pcjs-emucat-gulp-advanced-v3",
-    "sha256": "45aa2a082ffe50a81c7e3fbd08d42aa651c27c20f98107ddef551febe5f32ebb"
+    "sha256": "38b408a24e8462b089dafeeebf2dd7ed9ee98c9f17def8d400ebaa32f050264d"
   },
   "lockSha256": "c560a579329480d0e8673885f91744a1ce427ad192d149d27b4e35e6cb277425",
   "inputsSha256": "ebeadcd2dd3a780c74b4a43d87fef68b58db0d000029d08aa30a9a8d84f1c52b",
@@ -528,8 +528,8 @@
       "sha256": "256c840e1008a1b98bbdf1c00e65d94280d538ea5e6274121487c4ac95c59d78"
     },
     "pcx86.js": {
-      "size": 662079,
-      "sha256": "f446fae23ac9d7fe84ec5206af3a0c38fde05a43799b29e94116d395149dfe2e"
+      "size": 662212,
+      "sha256": "4fd92d2ad82165ba737387adfc49a1d3d9f5c52598a040163b5bdaf462c69467"
     },
     "runtime.css": {
       "size": 224,

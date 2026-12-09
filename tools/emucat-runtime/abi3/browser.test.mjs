@@ -692,6 +692,31 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
     assert.equal(await page.evaluate(() => window.vm.send('status', null, { ms: 150 })), null);
   });
 
+  await t.test('the independent native readiness deadline aborts initialization', async () => {
+    const activeURL = await page.evaluate(async () => {
+      const vm = await window.newFrame();
+      await vm.connect();
+      return vm.iframe.src;
+    });
+    const frame = page.frames().find(frame => frame.url() === activeURL);
+    await frame.evaluate(ms => {
+      const original = window.setTimeout;
+      window.setTimeout = (callback, delay, ...args) => {
+        if (delay !== ms) return original(callback, delay, ...args);
+        // Synthetic assets normally become ready synchronously. Make the separate deadline win
+        // before native readiness can complete, without exposing an engine hook in the preview.
+        window.setTimeout = original;
+        callback(...args);
+        return original(() => {}, 0);
+      };
+    }, wire.deadlines.nativeReadiness);
+    const reply = await page.evaluate(input =>
+      window.vm.initialize(input).catch(error => ({ terminal: error.terminal, category: error.category, code: error.code })), input);
+    assert.deepEqual(reply, { terminal: true, category: 'device', code: 'device-readiness' });
+    assert.equal(await frame.locator('#guest canvas').count(), 0);
+    assert.equal(await page.evaluate(() => window.vm.send('status', null, { ms: 150 })), null);
+  });
+
   await t.test('host and runtime deadlines retire stale sessions and suppress late encodes', async () => {
     await page.clock.install();
     try {
