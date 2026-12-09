@@ -7,6 +7,9 @@ import { fileURLToPath } from 'node:url';
 import {
   artifacts, baseline, pack, profiles, qualification, recipeId, releasePattern, sha256, toolchain,
 } from './package-runtime.mjs';
+import { wire } from './abi3/contract.mjs';
+import { packAbi3, runtimeFiles, signedProfile } from './abi3/package.mjs';
+import { engineBaseline } from './construction/definition.mjs';
 
 const root = fileURLToPath(new URL('./', import.meta.url));
 const repo = resolve(root, '..', '..');
@@ -20,39 +23,56 @@ const auxiliaries = [
 const recipePath = 'tools/emucat-runtime/';
 const [mode, release, outputPath] = process.argv.slice(2);
 const construction = mode === '--construction-harness';
-assert(process.argv.length === 5 && ['--preview', '--release', '--construction-harness'].includes(mode) && releasePattern.test(release),
-  'Usage: npm run build -- --preview|--release|--construction-harness pcx86-emucat-<version> <new-output-directory>');
+const abi3Preview = mode === '--abi3-integration-preview';
+const abi3Release = mode === '--abi3-release';
+const abi3 = abi3Preview || abi3Release;
+const generic = construction || abi3;
+const releaseBuild = mode === '--release' || abi3Release;
+assert(process.argv.length === 5 &&
+  (generic || ['--preview', '--release'].includes(mode)) && releasePattern.test(release),
+  'Usage: npm run build -- <mode> pcx86-emucat-<version> <new-output-directory>');
+const constructionFiles = ['construction/fixtures/schema.json', 'construction/definition.mjs',
+  'construction/prepare.mjs', 'construction/registry.js'];
+if (abi3) recipeFiles.push(...constructionFiles, ...['bridge.js', 'contract.mjs', 'package.mjs', 'runtime.html', 'validate.mjs']
+  .map(name => `abi3/${name}`));
 if (construction) {
   assert(release === 'pcx86-emucat-construction-preview', 'Use the construction harness preview identifier');
+} else if (abi3Preview) {
+  assert.equal(`${process.platform}-${process.arch}`, 'linux-x64');
 } else {
   assert.equal(release.endsWith('-preview'), mode === '--preview', 'Preview identifiers must end in -preview');
   assert.equal(process.versions.node, toolchain.node);
   assert.equal(`${process.platform}-${process.arch}`, toolchain.platform);
 }
-assert(process.env.npm_execpath, construction ? 'Run through npm' : 'Run through the pinned npm CLI');
+if (abi3) {
+  assert(release.startsWith('pcx86-emucat-abi3-'), 'Use an ABI 3 release identifier');
+  assert.equal(release.endsWith('-preview'), abi3Preview, 'Preview identifiers must end in -preview');
+}
+assert(process.env.npm_execpath, generic ? 'Run through npm' : 'Run through the pinned npm CLI');
 const npmVersion = execFileSync(process.execPath, [process.env.npm_execpath, '--version'], { encoding: 'utf8' }).trim();
 const java = spawnSync('java', ['-XshowSettings:properties', '-version'], { encoding: 'utf8' });
 if (java.error) throw java.error;
 assert.equal(java.status, 0, java.stderr);
-if (!construction) {
+const javaRuntime = java.stderr.match(/java\.runtime\.version = (.*)/)?.[1];
+if (!construction && !abi3Preview) {
   assert.equal(npmVersion, toolchain.npm);
   assert(java.stderr.includes(`java.runtime.version = ${toolchain.java}`), 'Unexpected Java runtime');
 } else {
-  console.log(`Unpackaged construction harness: ${process.platform}-${process.arch}, Node ${process.versions.node}, npm ${npmVersion}, ${java.stderr.match(/java\.runtime\.version = (.*)/)?.[1]}`);
+  console.log(`${abi3Preview ? 'ABI 3 integration preview' : 'Unpackaged construction harness'}: ${process.platform}-${process.arch}, Node ${process.versions.node}, npm ${npmVersion}, Java ${javaRuntime}`);
 }
 
 const git = (...args) => execFileSync('git',
   ['--no-pager', '-c', 'core.autocrlf=false', '-c', 'core.eol=lf', '-C', repo, ...args],
   { maxBuffer: 32 * 1024 * 1024 });
-const inputBaseline = construction ? '3f4b8fb08c8552256623b9ab93916beda1fa375c' : baseline;
-const sourceCommit = mode === '--release' ? git('rev-parse', 'HEAD').toString().trim() : inputBaseline;
-if (mode === '--release') {
-  assert.equal(git('status', '--porcelain=v1', '--untracked-files=all').length, 0, 'Release source must be clean');
-  assert.equal(git('merge-base', baseline, sourceCommit).toString().trim(), baseline, 'Release must descend from the B0.2 baseline');
+const inputBaseline = generic ? engineBaseline : baseline;
+const sourceCommit = releaseBuild || abi3Preview ? git('rev-parse', 'HEAD').toString().trim() : inputBaseline;
+if (releaseBuild || abi3Preview) {
+  assert.equal(git('status', '--porcelain=v1', '--untracked-files=all').length, 0, 'Packaging requires a clean source commit');
+  assert.equal(git('merge-base', inputBaseline, sourceCommit).toString().trim(), inputBaseline, 'Source must descend from the engine baseline');
 }
 const recipe = Object.fromEntries(await Promise.all(recipeFiles.map(async name => {
   const data = await readFile(join(root, name));
-  if (mode === '--release') assert(data.equals(git('show', `${sourceCommit}:${recipePath}${name}`)), `Uncommitted recipe: ${name}`);
+  if (releaseBuild || abi3Preview) assert(data.equals(git('show', `${sourceCommit}:${recipePath}${name}`)), `Uncommitted recipe: ${name}`);
   return [name, data];
 })));
 const lock = JSON.parse(recipe['package-lock.json']);
@@ -87,7 +107,7 @@ const output = resolve(outputPath);
 try {
   const tar = join(stage, 'source.tar');
   git('archive', '--format=tar', '-o', tar, sourceCommit, '--', ...inputPaths);
-  execFileSync(construction && process.platform !== 'win32' ? 'tar' : 'tar.exe', ['-xf', tar, '-C', stage]);
+  execFileSync(generic && process.platform !== 'win32' ? 'tar' : 'tar.exe', ['-xf', tar, '-C', stage]);
   const inputs = Object.fromEntries(await Promise.all(inputPaths.map(async name => {
     const data = await readFile(join(stage, name));
     assert(data.equals(git('show', `${inputBaseline}:${name}`)), `Compiler input differs from pinned baseline: ${name}`);
@@ -100,7 +120,7 @@ try {
   for (const name of enginePaths) {
     const original = inputs[name].toString();
     let strict = original.replace(/\beval\(/g, 'parseEmuCatJSON(');
-    if (construction && name === 'machines/pcx86/modules/v2/disk.js') {
+    if (generic && name === 'machines/pcx86/modules/v2/disk.js') {
       // Preserve the native RAW sector decoder for caller-authorized drive geometry.
       const signature = '    buildDisk(buffer, fModified, message)';
       const geometry = '        if (nCylinders) {';
@@ -115,13 +135,25 @@ try {
     if (original !== strict) await writeFile(join(stage, name), strict);
   }
   let hooks = recipe['engine-hooks.js'].toString();
-  if (construction) {
-    const names = ['fixtures/schema.json', 'definition.mjs', 'prepare.mjs', 'registry.js'];
-    const [schema, definition, preparation, registry] = await Promise.all(names.map(name =>
-      readFile(join(root, 'construction', name), 'utf8')));
+  if (generic) {
+    const [schema, definition, preparation, harness] = await Promise.all(constructionFiles.map(name =>
+      abi3 ? recipe[name].toString() : readFile(join(root, name), 'utf8')));
     const end = '\n})();';
+    const stripModules = source => source.replace(/^import .*;\r?\n|^export /gm, '');
+    const javascript = stripModules(definition + '\n' + preparation);
+    let registry = harness;
+    if (abi3) {
+      const legacy = "    window['emuCatPCx86'] = {";
+      const development = '/* Development harness exports. */';
+      assert.equal(hooks.split(legacy).length, 2, 'Unexpected legacy export');
+      assert.equal(harness.split(development).length, 2, 'Unexpected harness export');
+      hooks = hooks.split(legacy)[0] + end;
+      const identity = { protocol: 3, adapter: 3, release, profileSha256: signedProfile().sha256 };
+      registry = harness.split(development)[0] + stripModules(recipe['abi3/validate.mjs'].toString()) +
+        recipe['abi3/bridge.js'].toString() +
+        `\nstartProductionBridge(JSON.parse(${JSON.stringify(JSON.stringify(identity))}), JSON.parse(${JSON.stringify(JSON.stringify(wire))}));`;
+    }
     assert.equal(hooks.split(end).length, 2, 'Unexpected engine hook closure');
-    const javascript = (definition + '\n' + preparation).replace(/^import .*;\r?\n|^export /gm, '');
     hooks = hooks.replace(end, () => `\nconst constructionSchema = JSON.parse(${JSON.stringify(schema)});\n${javascript}\n${registry}${end}`);
   }
   await writeFile(join(stage, hook),
@@ -153,19 +185,33 @@ try {
     console.log(`Construction harness pcx86.js: SHA-256 ${sha256(bundle)}`);
   } else {
     assert(!bundle.includes('emuCatPCx86ConstructionHarness'), 'Generic harness leaked into ABI 2 build');
-    const files = {
+    if (abi3) assert(bundle.includes('pcjs-connect') && !bundle.includes('emuCatPCx86'), 'Unexpected public runtime surface');
+    const files = abi3 ? {
+      'LICENSE.txt': inputs['LICENSE.txt'], 'pcx86.js': Buffer.from(bundle),
+      'NOTICE.txt': recipe['NOTICE.txt'], 'runtime.css': recipe['runtime.css'], 'runtime.html': recipe['abi3/runtime.html'],
+    } : {
       'LICENSE.txt': inputs['LICENSE.txt'], 'pcx86.js': Buffer.from(bundle),
       ...Object.fromEntries(artifacts.filter(name => name in recipe).map(name => [name, recipe[name]])),
     };
-    const result = {
+    const artifactMetadata = names => Object.fromEntries(names.map(name =>
+      [name, { size: files[name].length, sha256: sha256(files[name]) }]));
+    const result = abi3 ? {
+      schemaVersion: 3, engine: 'pcx86', engineVersion: '2.30', engineBaseline, sourceRepository: 'davidfriscia/pcjs', sourceCommit,
+      release, bridgeProtocol: 3, adapterCompatibility: 3, constructionVersions: [1], constructionProfile: signedProfile(),
+      buildMode: abi3Preview ? 'integration-preview' : 'production',
+      toolchain: abi3Preview ? { ...toolchain, node: process.versions.node, npm: npmVersion,
+        platform: `${process.platform}-${process.arch}`, java: javaRuntime } : toolchain,
+      recipe: { id: 'pcjs-emucat-gulp-advanced-v3', sha256: digestEntries(recipe) }, lockSha256: sha256(recipe['package-lock.json']),
+      inputsSha256: digestEntries(inputs), artifacts: artifactMetadata(runtimeFiles), license: 'LICENSE.txt', notice: 'NOTICE.txt',
+    } : {
       schemaVersion: 2, engine: 'pcx86', release, sourceRepository: 'davidfriscia/pcjs', sourceCommit,
       engineVersion: '2.30', bridgeProtocol: 2, adapterCompatibility: 2, profiles,
       toolchain, recipe: { id: recipeId, sha256: digestEntries(recipe) }, lockSha256: sha256(recipe['package-lock.json']),
       inputsSha256: digestEntries(inputs),
-      artifacts: Object.fromEntries(artifacts.map(name => [name, { size: files[name].length, sha256: sha256(files[name]) }])),
+      artifacts: artifactMetadata(artifacts),
       qualification, license: 'LICENSE.txt', notice: 'NOTICE.txt',
     };
-    const archive = pack(result, files);
+    const archive = abi3 ? packAbi3(result, files) : pack(result, files);
     await mkdir(output);
     for (const [name, data] of Object.entries({ ...files, 'manifest.json': archive.manifest })) {
       await writeFile(join(output, name), data, { flag: 'wx' });

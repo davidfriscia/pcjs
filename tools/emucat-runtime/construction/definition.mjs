@@ -1,7 +1,7 @@
 import constructionSchema from './fixtures/schema.json' with { type: 'json' };
 
 export const engineBaseline = '3f4b8fb08c8552256623b9ab93916beda1fa375c';
-const definitionLimit = 128 * 1024;
+export const definitionLimit = 128 * 1024;
 const ascii = /^[\x20-\x7e]*$/;
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 

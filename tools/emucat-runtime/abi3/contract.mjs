@@ -1,0 +1,151 @@
+import { definitionLimit } from '../construction/definition.mjs';
+import { productionProfile } from '../construction/prepare.mjs';
+
+const profile = productionProfile();
+const obj = (properties, optional = []) => ({ type: 'object', additionalProperties: false,
+  required: Object.keys(properties).filter(key => !optional.includes(key)), properties });
+const list = (items, maxItems, minItems = 0) => ({ type: 'array', items, minItems, maxItems });
+const int = (minimum = 0, maximum = Number.MAX_SAFE_INTEGER) => ({ type: 'integer', minimum, maximum });
+const text = (pattern, maxLength) => ({ type: 'string', pattern, maxLength });
+const one = (...values) => ({ enum: values });
+const nil = { type: 'null' };
+const bool = { type: 'boolean' };
+const either = (...anyOf) => ({ anyOf });
+const nullable = value => either(value, nil);
+const sha = text('^[a-f0-9]{64}$', 64);
+const commit = text('^[a-f0-9]{40}$', 40);
+const session = text('^[a-f0-9]{32}$', 32);
+const release = text('^pcx86-emucat-[a-z0-9][a-z0-9.-]{0,48}$', 62);
+const component = text('^[A-Za-z][A-Za-z0-9_-]{0,47}$', 48);
+const path = text('^machines/pcx86(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)+$', 256);
+const mediaId = text('^[a-z0-9-]{1,48}$', 48);
+const slot = one('A', 'B', 'C', 'D');
+const table = one('XT', 'AT', 'COMPAQ');
+const chs = { type: 'array', minItems: 4, maxItems: 4,
+  prefixItems: [int(1, 1023), int(1, 16), int(1, 34), one(512)] };
+const raw = max => ({ 'x-pcjs-type': 'ArrayBuffer', 'x-pcjs-maxBytes': max });
+const rawFloppy = raw(profile.budgets.floppyBytes / 2);
+const rawHardDisk = raw(profile.budgets.hardDiskBytes);
+const floppy = obj({ id: mediaId, controller: component, slot, capacityKiB: one(360, 1200, 1440), chs,
+  readOnly: bool, bytes: rawFloppy });
+const hardDisk = obj({ id: mediaId, controller: component, slot: one(0), table, driveType: int(0, 35), chs, bytes: rawHardDisk });
+const romRole = one(...profile.parameters.rom.roles);
+const asset = obj({ use: component, assetId: mediaId, consumer: component,
+  role: one(...romRole.enum, 'video-font'), sourcePath: path, sourceRevision: commit, format: one('json5', 'json', 'bin', 'rom'),
+  originalSha256: sha, decoded: obj({ bytes: int(1, profile.budgets.romBytesPerUse), sha256: sha }),
+  buffer: raw(profile.budgets.romBytesPerUse) });
+const selection = obj({ id: mediaId, chs, readOnly: bool });
+const hdSelection = obj({ id: mediaId, type: int(0, 35), chs, readOnly: one(false) });
+const display = obj({ id: component, adapter: int(), monitor: nullable(int()), mode: nullable(int(-1)),
+  address: nullable(int(0, 0xffffffff)), apertureBytes: int(0, 0x20000), width: int(0, 1440), height: int(0, 900) });
+const cmos = nullable(obj({ floppyTypes: int(0, 255), hardDiskTypes: int(0, 255), baseKiB: int(), extendedKiB: int() }));
+const active = one('ready', 'running', 'paused');
+const operationNames = ['initialize', ...profile.operations, ...Object.keys(profile.conditionalOperations)];
+const operation = obj({ command: one(...profile.operations, ...Object.keys(profile.conditionalOperations)),
+  states: list(active, 4, 1), conditional: nullable(one(...Object.values(profile.conditionalOperations))) });
+const status = obj({ state: active, running: bool, busy: bool, aborted: bool, generation: int(), leds: nullable(int(0, 7)),
+  cmos, displays: list(display, 2, 1), activeDisplay: nullable(component), mouseActive: bool,
+  floppies: list(obj({ slot, motor: bool, selected: nullable(selection), changed: bool, uncertain: bool }), 4, 1) });
+const effective = obj({
+  components: list(obj({ id: component, type: one('bus', 'cpu', 'chipset', 'ram', 'rom', 'video', 'keyboard',
+    'fdc', 'hdc', 'serial', 'parallel', 'mouse') }), profile.budgets.components, 1),
+  cpu: obj({ model: one(8086, 8088, 80188, 80286, 80386), hz: int(), running: one(false) }), busWidth: one(20, 24, 32),
+  chipset: obj({ id: component, model: one(...Object.keys(profile.parameters.chipsets)), nativeModel: int(),
+    monitor: one('none', 'color', 'mono', 'ega', 'vga'), sw1: nullable(text('^[01]{8}$', 8)),
+    sw2: nullable(text('^[01]{8}$', 8)), speaker: bool, cmos }),
+  memory: list(obj({ id: component, address: int(), bytes: int(1, profile.budgets.ramBytes), allocated: bool,
+    role: one('conventional', 'extended', 'sparse', 'compaq-high'), allocation: one('fixed', 'chipset-switches') }), 8, 1),
+  roms: list(obj({ id: component, role: romRole, address: int(), bytes: int(1, profile.budgets.romBytesPerUse),
+    aliases: list(int(0, 0xffffffff), 8), firmware: component,
+    notify: nullable(obj({ video: component, offsets: list(int(), 3, 1) })) }), 12, 1),
+  displays: list(obj({ ...display.properties, model: one(...profile.parameters.video.models), memoryBytes: int(4096, 262144),
+    irq: nullable(int(-1, 15)), switches: nullable(int(0, 15)), fontOffsets: list(int(), 3) }), 2, 1),
+  keyboard: obj({ id: component, model: one('us83', 'us84', 'us101') }),
+  peripherals: list(either(obj({ id: component, type: one('mouse'), serial: component }),
+    obj({ id: component, type: one('serial', 'parallel'), adapter: int(1, 3), port: int(0, 65535), irq: int(0, 15) })), 6),
+  floppy: obj({ id: component, slots: list(obj({ id: slot, capacityKiB: one(360, 1200, 1440),
+    selected: nullable(selection) }), 4, 1) }),
+  hardDisk: nullable(obj({ id: component, model: one('XT', 'AT'), interface: one('xt-dma', 'at-pio'), table,
+    slots: list(obj({ index: one(0, 1), constraint: nullable(obj({ type: int(0, 35), chs })),
+      selected: nullable(hdSelection) }), 2, 2) })),
+});
+const exportRows = list(either(
+  obj({ controller: component, slot, id: mediaId, chs, bytes: rawFloppy }),
+  obj({ controller: component, slot: one(0), id: mediaId, chs, bytes: rawHardDisk })), 5);
+const disposed = obj({ state: one('disposed') });
+const pairing = type => obj({ type: one(type), protocol: one(3), adapter: one(3), session, release, profileSha256: sha });
+const envelopes = { connect: pairing('pcjs-connect'), ready: pairing('pcjs-ready'),
+  request: obj({ id: int(1), session, command: text('^[A-Za-z]{1,24}$', 24), payload: {} }),
+  success: obj({ id: int(1), session, ok: one(true), result: {} }),
+  error: obj({ id: int(1), session, ok: one(false), error: {} }) };
+const stateRules = {
+  initialize: ['transport-ready'], status: ['transport-ready', 'ready', 'running', 'paused'],
+  start: ['ready'], pause: ['running'], stop: ['running', 'paused'], resume: ['paused'], reset: ['running', 'paused'],
+  scan: ['running'], releaseAll: ['ready', 'running', 'paused'], mouse: ['running'],
+  display: ['ready', 'running', 'paused'], screenshot: ['ready', 'running', 'paused'],
+  exchange: ['ready', 'running', 'paused'], capture: ['paused'], dispose: ['transport-ready', 'ready', 'running', 'paused'],
+};
+const payloads = {
+  initialize: obj({ definition: { '$ref': '../construction/fixtures/schema.json', 'x-pcjs-maxBytes': definitionLimit },
+    firmware: list(asset, profile.budgets.declaredFirmwareUses), media: obj({
+      floppies: list(nullable(floppy), 4, 1), hardDisks: list(nullable(hardDisk), 2),
+    }) }),
+  scan: { ...list(int(0, 255), 6, 1), anyOf: profile.input.scanLengths.map(length => ({ minItems: length, maxItems: length })) },
+  mouse: obj({ dx: int(-127, 127), dy: int(-127, 127), buttons: int(0, 3) }),
+  display: obj({ display: nullable(component) }), screenshot: obj({ display: nullable(component) }),
+  exchange: obj({ controller: component, slot, medium: nullable(floppy) }),
+};
+const results = {
+  initialize: obj({ state: one('ready'), definitionDigest: sha, effective, operations: list(operation, 14, 13) }),
+  status: either(obj({ state: one('transport-ready') }), status),
+  display,
+  screenshot: obj({ display: component, png: { 'x-pcjs-type': 'Blob', 'x-pcjs-mime': 'image/png',
+    'x-pcjs-maxBytes': profile.budgets.screenshotBytes } }),
+  exchange: obj({ status, exports: { ...exportRows, maxItems: 1 } }),
+  capture: obj({ state: one('disposed'), exports: exportRows }),
+  dispose: disposed,
+};
+const codes = {
+  structure: ['invalid_field', 'unknown_field', 'unknown_component_type', 'definition_bounds', 'schema_version', 'engine_compatibility'],
+  semantics: ['source_closure', 'duplicate_component', 'duplicate_firmware', 'invalid_provenance', 'component_cardinality',
+    'chipset_switches', 'address_width', 'address_range', 'invalid_alias', 'memory_overlap', 'firmware_binding',
+    'firmware_length', 'required_memory', 'ram_role', 'switch_memory', 'required_bios', 'reset_vector', 'video_rom_route',
+    'video_topology', 'video_options', 'video_aperture', 'unclaimed_firmware', 'floppy_slots', 'disk_controller',
+    'required_disk_rom', 'disk_slots', 'disk_geometry', 'peripheral_port', 'component_reference', 'required_capabilities'],
+  integrity: ['digest_mismatch'], capability: ['capability-unavailable'], asset: ['asset-integrity'],
+  media: ['media-geometry', 'media-busy', 'capture-unstable'],
+  device: ['bus-initialization', 'device-readiness', 'display-unavailable', 'input-backpressure', 'native-failure'],
+  lifecycle: ['invalid-state', 'cancelled', 'timeout'],
+  protocol: ['invalid-input', 'bad-envelope', 'wrong-session', 'out-of-order', 'operation-in-progress', 'invalid-response'],
+};
+const errorBody = either(...Object.entries(codes).map(([category, values]) => obj({
+  category: one(category), code: one(...values), message: text('^[ -~]{1,160}$', 160), terminal: bool,
+})));
+
+export const wire = {
+  'deadlines': { 'connection': 10_000, 'initialize': 30_000, 'command': 30_000, 'nativeReadiness': profile.budgets.nativeReadinessMs },
+  'envelopes': envelopes,
+  'commands': Object.fromEntries(operationNames.map(name => [name, {
+    'states': stateRules[name], 'payload': payloads[name] ?? nil, 'result': results[name] ?? status,
+  }])),
+  'codes': codes, 'error': errorBody,
+};
+
+export function protocolSchema() {
+  return {
+    '$schema': 'https://json-schema.org/draft/2020-12/schema',
+    'title': 'PCjs ABI 3 envelopes (structured-clone extensions required)',
+    'oneOf': [...Object.values(wire.envelopes).slice(0, 2),
+      ...Object.entries(wire.commands).map(([name, spec]) =>
+        obj({ ...envelopes.request.properties, command: one(name), payload: spec.payload })),
+      obj({ ...envelopes.success.properties, result: either(...new Set(Object.values(wire.commands).map(spec => spec.result))) }),
+      obj({ ...envelopes.error.properties, error: wire.error })],
+    'x-pcjs-deadlinesMs': wire.deadlines,
+    'x-pcjs-commands': wire.commands,
+  };
+}
+
+export function profileSchema() {
+  return { '$schema': 'https://json-schema.org/draft/2020-12/schema', title: 'PCx86 2.30 ABI 3 capability profile v1',
+    ...obj({ ...Object.fromEntries(Object.entries(profile).map(([key, value]) => [key, { const: value }])), sha256: sha }) };
+}

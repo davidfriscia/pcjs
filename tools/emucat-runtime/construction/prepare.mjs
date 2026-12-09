@@ -1,4 +1,4 @@
-import { constructionError, engineBaseline, same, sha256Bytes, verifyDefinition } from './definition.mjs';
+import { constructionError, definitionLimit, diskGeometry, engineBaseline, same, sha256Bytes, verifyDefinition } from './definition.mjs';
 
 const capabilities = [
   'pcx86.v2', 'cpu.8086', 'cpu.8088', 'cpu.80188', 'cpu.80286', 'cpu.80386', 'bus.20', 'bus.24', 'bus.32',
@@ -53,6 +53,37 @@ const parameters = {
 };
 const operations = ['start', 'pause', 'resume', 'stop', 'reset', 'status', 'scan', 'releaseAll',
   'display', 'screenshot', 'exchange', 'capture', 'dispose'];
+const screenshotBytes = 8 * 1024 * 1024;
+const mouseDelta = 127;
+const mouseButtons = 3;
+const scanBytes = [1, 2, 4, 6];
+const nativeReadinessMs = 10_000;
+
+export function productionProfile() {
+  const entries = Object.entries(parameters['hardDisk']['types']);
+  return structuredClone({
+    'id': 'pcx86-2.30-construction-abi3', 'version': 1,
+    'capabilities': capabilities,
+    'parameters': { ...parameters,
+      'floppy': { ...parameters['floppy'], 'shapes': floppyShapes },
+      'hardDisk': { ...parameters['hardDisk'], 'shapes': Object.fromEntries(entries.map(([table, types]) =>
+        [table, Object.fromEntries(types.map(type => [type, diskGeometry(table, type)]))])) },
+    },
+    'budgets': { ...budgets, 'definitionBytes': definitionLimit, 'components': 48, 'declaredFirmwareUses': 16,
+      'effectiveFirmwareUses': 14, 'romBytesPerUse': 512 * 1024, 'fontBytesPerUse': [2048, 8192],
+      'screenshotBytes': screenshotBytes, 'physicalFloppySlots': 4, 'physicalHardDiskSlots': 2,
+      'nativeReadinessMs': nativeReadinessMs },
+    'operations': operations,
+    'conditionalOperations': { 'mouse': 'peripheral.mouse' },
+    'media': { 'explicitEmptySlots': true, 'floppyReadOnly': true, 'hardDiskWritable': true,
+      'exchange': 'floppy-only', 'capture': 'changed-floppies-and-selected-primary-hard-disk',
+      'captureState': 'paused', 'terminalCapture': true },
+    'display': { 'ordered': true, 'nullSelection': 'single-only', 'initialSelection': 'single-only',
+      'screenshotType': 'image/png' },
+    'input': { 'keyboard': 'Set-1', 'scanLengths': scanBytes, 'queuedScanBytes': 20,
+      'mouseDelta': mouseDelta, 'mouseButtons': mouseButtons, 'mouseReleaseReserveBytes': 15 },
+  });
+}
 
 export function constructionProfile() {
   return structuredClone({
@@ -167,8 +198,14 @@ const mediaId = value => typeof value === 'string' && value.length > 0 && value.
 const arrayBufferLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get;
 const arrayBufferResizable = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'resizable')?.get;
 
-function privateBuffer(value, bytes, category, code) {
+function privateBuffer(value, bytes, category, code, transfer) {
   if (value instanceof ArrayBuffer && !arrayBufferResizable?.call(value) && arrayBufferLength.call(value) === bytes) {
+    if (transfer) {
+      if (transfer.seen.has(value) || (transfer.total += bytes) > budgets['transferBytes'])
+        throw constructionError(category, code, 'Repeated buffer reference or initialization byte budget exceeded.');
+      transfer.seen.add(value);
+      return value;
+    }
     const copy = new Uint8Array(bytes);
     copy.set(new Uint8Array(value));
     return copy.buffer;
@@ -180,13 +217,14 @@ function assetFailure(message) {
   throw constructionError('asset', 'asset-integrity', message);
 }
 
-function prepareFirmware(definition, provided) {
+function prepareFirmware(definition, provided, transfer) {
   const required = definition['firmware'];
   const rows = dataRows(provided, required.length);
   if (!rows) assetFailure('Missing or unexpected firmware buffers.');
   const parts = new Map(definition['components'].map(p => [p['id'], p]));
   const uses = new Map(required.map(use => [use['id'], use]));
   const buffers = new Map(), checks = [];
+  let total = 0;
   for (const row of rows) {
     const asset = dataRecord(row, ['use', 'assetId', 'consumer', 'role', 'sourcePath', 'sourceRevision',
       'format', 'originalSha256', 'decoded', 'buffer']);
@@ -203,8 +241,9 @@ function prepareFirmware(definition, provided) {
     const part = parts.get(use['consumer']);
     const length = part['type'] === 'rom' ? part['length'] :
       part['font']['layout'] === 'cga-2k' ? 2048 : 8192;
-    if (decoded['bytes'] !== length) assetFailure('Firmware decoded length does not match its use.');
-    const buffer = privateBuffer(asset['buffer'], length, 'asset', 'asset-integrity');
+    if (decoded['bytes'] !== length || (total += length) > firmwareBytes)
+      assetFailure('Firmware decoded length or aggregate byte budget does not match its use.');
+    const buffer = privateBuffer(asset['buffer'], length, 'asset', 'asset-integrity', transfer);
     buffers.set(id, buffer);
     checks.push(async () => {
       const actual = await sha256Bytes(buffer);
@@ -218,8 +257,8 @@ function mediaFailure(message) {
   throw constructionError('media', 'media-geometry', message);
 }
 
-function rawMedia(bytes, shape) {
-  const copy = privateBuffer(bytes, shape.reduce((total, n) => total * n, 1), 'media', 'media-geometry');
+function rawMedia(bytes, shape, transfer) {
+  const copy = privateBuffer(bytes, shape.reduce((total, n) => total * n, 1), 'media', 'media-geometry', transfer);
   const header = new DataView(copy);
   // PCx86 can prefer a PCjs MBR geometry over its length-based table.
   if (header.getUint32(0x199, true) === 0x534a4350 && header.getUint16(0x19e, true) &&
@@ -228,7 +267,7 @@ function rawMedia(bytes, shape) {
   return copy;
 }
 
-export function prepareFloppy(fdc, index, input) {
+export function prepareFloppy(fdc, index, input, transfer = undefined) {
   const slot = fdc['slots'][index];
   if (!slot) mediaFailure('Unknown floppy slot.');
   if (input === null) return null;
@@ -241,17 +280,19 @@ export function prepareFloppy(fdc, index, input) {
       capacity > slot['capacityKiB'] || typeof selected['readOnly'] !== 'boolean')
     mediaFailure('Floppy selection does not match its controller, slot or exact geometry.');
   return { 'capacity': capacity, 'id': selected['id'], 'readOnly': selected['readOnly'],
-    'bytes': rawMedia(selected['bytes'], shape), 'chs': shape };
+    'bytes': rawMedia(selected['bytes'], shape, transfer), 'chs': shape };
 }
 
-function prepareMedia(definition, input) {
+function prepareMedia(definition, input, transfer) {
   const data = dataRecord(input, ['floppies', 'hardDisks']);
   const fdc = definition['components'].find(p => p['type'] === 'fdc');
   const hdc = definition['components'].find(p => p['type'] === 'hdc');
   const floppyRows = dataRows(data?.['floppies'], fdc['slots'].length);
   const hardRows = dataRows(data?.['hardDisks'], hdc?.['slots'].length ?? 0);
   if (!floppyRows || !hardRows) mediaFailure('Explicit selection is required for every slot, and only those slots.');
-  const floppies = floppyRows.map((row, index) => prepareFloppy(fdc, index, row));
+  const floppies = floppyRows.map((row, index) => prepareFloppy(fdc, index, row, transfer));
+  const floppyTotal = floppies.reduce((total, row) => total + (row?.['bytes'].byteLength ?? 0), 0);
+  if (floppyTotal > floppyBytes) mediaFailure('Selected floppies exceed the aggregate byte budget.');
   const ids = floppies.filter(Boolean).map(s => s['id']);
   if (new Set(ids).size !== ids.length) mediaFailure('A floppy is selected in more than one slot.');
   const hardDisks = hardRows.map((row, index) => {
@@ -259,25 +300,29 @@ function prepareMedia(definition, input) {
     const constraint = hdc['slots'][index]['constraint'];
     const selection = dataRecord(row, ['id', 'controller', 'slot', 'table', 'driveType', 'chs', 'bytes']);
     const chs = dataRows(selection?.['chs'], 4);
-    if (!constraint || !chs || !same(chs, constraint['chs']) || !mediaId(selection['id']) ||
+    if (index !== 0 || !constraint || !chs || !same(chs, constraint['chs']) || !mediaId(selection['id']) ||
         selection['controller'] !== hdc['id'] || selection['slot'] !== index ||
         selection['table'] !== hdc['table'] || selection['driveType'] !== constraint['type'])
       mediaFailure('Hard disk selection does not match its controller, slot, table, type or exact CHS.');
-    if (chs.reduce((n, value) => n * value, 1) > hardDiskBytes) mediaFailure('Selected hard disk exceeds the byte budget.');
-    return { id: selection['id'], type: constraint['type'], chs, bytes: rawMedia(selection['bytes'], chs) };
+    const length = chs.reduce((n, value) => n * value, 1);
+    if (length > hardDiskBytes || floppyTotal + length > budgets['selectedMediaBytes'])
+      mediaFailure('Selected hard disk exceeds the byte budget.');
+    return { id: selection['id'], type: constraint['type'], chs, bytes: rawMedia(selection['bytes'], chs, transfer) };
   });
   return { floppies, hardDisks };
 }
 
-export async function prepareConstruction(input, signal = undefined) {
+export async function prepareConstruction(input, signal = undefined, ownsBuffers = false) {
   const request = dataRecord(input, ['definition', 'firmware', 'media']);
   if (!request) throw constructionError('structure', 'invalid_field', 'Invalid construction request envelope.');
   const definition = await verifyDefinition(request['definition']);
   checkCapabilities(definition);
   if (signal?.aborted) throw constructionError('device', 'device-readiness', 'Construction was cancelled.');
-  const { buffers, checks } = prepareFirmware(definition, request['firmware']);
+  const transfer = ownsBuffers ? { seen: new Set(), total: 0 } : undefined;
+  const { buffers, checks } = prepareFirmware(definition, request['firmware'], transfer);
+  const ownedMedia = ownsBuffers ? prepareMedia(definition, request['media'], transfer) : null;
   await Promise.all(checks.map(check => check()));
   if (signal?.aborted) throw constructionError('device', 'device-readiness', 'Construction was cancelled.');
-  const media = prepareMedia(definition, request['media']);
+  const media = ownedMedia ?? prepareMedia(definition, request['media']);
   return { definition, buffers, ...media };
 }
