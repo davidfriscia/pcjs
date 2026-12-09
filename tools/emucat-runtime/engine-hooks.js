@@ -107,7 +107,7 @@
 
     function diskLength(shape) { return shape.reduce((length, value) => length * value, 1); }
 
-    function loadRaw(device, drive, image, shape) {
+    function loadRaw(device, drive, image, shape, exactDriveGeometry = false) {
         const header = new DataView(image);
         // The legacy decoder consults a PCjs MBR geometry before its byte-length table.
         if (image.byteLength !== diskLength(shape) ||
@@ -117,7 +117,7 @@
             throw Error("Image does not match the approved RAW geometry");
         }
         const next = new Disk(device, drive, driveMode);
-        next.buildDisk(image, false);
+        next.buildDisk(image, false, undefined, exactDriveGeometry);
         assertDiskShape(next, shape);
         return next;
     }
@@ -151,11 +151,11 @@
         return result;
     }
 
-    function attach(image) {
+    function attach(image, exactDriveGeometry = false) {
         const drive = hdc.aDrives[0];
         if (!drive || hdc.fATAPI || ![drive.nCylinders, drive.nHeads, drive.nSectors, drive.cbSector]
             .every((value, index) => value === geometry[index])) throw Error("Hard disk controller geometry mismatch");
-        disk = drive.disk = loadRaw(hdc, drive, image, geometry);
+        disk = drive.disk = loadRaw(hdc, drive, image, geometry, exactDriveGeometry);
     }
 
     function create(profile, firmware, image) {
@@ -358,12 +358,12 @@
         'floppies': () => bayCount ? floppyDrives() : [null, null],
         'floppyBusy': floppyBusy,
         'captureFloppies': () => fdc.aDrives.slice(0, bayCount).map(exportFloppy).filter(Boolean),
-        'exchange': function(index, replacement) {
+        'exchange': function(index, replacement, approvedShape) {
             if (floppyBusy()) throw Error("Floppy controller busy. Finish guest disk I/O, then retry.");
             const bay = fdc.aDrives[index];
             let next = null, expected = null;
             if (replacement) {
-                expected = replacement['capacity'] === 360 ? [40, 2, 9, 512] : [80, 2, 15, 512];
+                expected = approvedShape || (replacement['capacity'] === 360 ? [40, 2, 9, 512] : [80, 2, 15, 512]);
                 if (expected[0] > bay.nCylinders || expected[1] > bay.nHeads || expected[2] > bay.nSectors)
                     throw Error("Unsupported floppy drive geometry.");
                 if (floppyDrives().some((entry, slot) =>

@@ -1,31 +1,55 @@
 import { constructionError, engineBaseline, same, sha256Bytes, verifyDefinition } from './definition.mjs';
 
 const capabilities = [
-  'pcx86.v2', 'cpu.8088', 'cpu.80286', 'bus.20', 'bus.24',
-  'chipset.5150', 'chipset.5160', 'chipset.5170', 'ram.conventional', 'ram.extended', 'ram.chipset-switches',
-  'rom.mapped', 'rom.aliases', 'video.cga', 'video.font.ibm-cga-mda-8k', 'video.font.cga-2k',
+  'pcx86.v2', 'cpu.8086', 'cpu.8088', 'cpu.80188', 'cpu.80286', 'cpu.80386', 'bus.20', 'bus.24', 'bus.32',
+  'chipset.5150', 'chipset.5160', 'chipset.5170', 'chipset.att6300', 'chipset.mpc1600', 'chipset.z150',
+  'chipset.deskpro386', 'chipset.speaker',
+  'ram.conventional', 'ram.extended', 'ram.sparse', 'ram.compaq-high', 'ram.chipset-switches',
+  'rom.mapped', 'rom.aliases', 'rom.video-notify', 'video.mda', 'video.cga', 'video.vdu', 'video.ega', 'video.vga',
+  'video.multi', 'video.font.ibm-cga-mda-8k', 'video.font.cga-2k',
   'keyboard.us83', 'keyboard.us84', 'keyboard.us101', 'fdc.pcx86', 'hdc.xt-dma', 'hdc.at-pio',
-  'disk-table.XT', 'disk-table.AT',
+  'disk-table.XT', 'disk-table.AT', 'disk-table.COMPAQ', 'peripheral.serial', 'peripheral.parallel', 'peripheral.mouse',
 ].sort();
-const clockRates = { '8088': [4772727], '80286': [6000000, 8000000] };
-const floppyShapes = { '360': [40, 2, 9, 512], '1200': [80, 2, 15, 512] };
+const clockRates = {
+  '8086': [8000000], '8088': [4772727], '80188': [4772727], '80286': [6000000, 8000000, 12000000],
+  '80386': [16000000],
+};
+const floppyShapes = { '360': [40, 2, 9, 512], '1200': [80, 2, 15, 512], '1440': [80, 2, 18, 512] };
+const monitors = { 'none': 0, 'color': 2, 'mono': 3, 'ega': 0, 'vga': 0 };
+const egaSwitches = ['0001', '0110', '0010'];
+const hardDiskBytes = 134529024;
+const ramBytes = 32 * 1024 * 1024;
+const floppyBytes = 2 * 1440 * 1024;
+const firmwareBytes = 12 * 512 * 1024 + 2 * 8192;
+const mouseQueueBytes = 64;
+const budgets = {
+  'ramBytes': ramBytes, 'firmwareBytes': firmwareBytes, 'floppyBytes': floppyBytes, 'hardDiskBytes': hardDiskBytes,
+  'selectedMediaBytes': hardDiskBytes + floppyBytes, 'transferBytes': firmwareBytes + hardDiskBytes + floppyBytes,
+  'captureBytes': hardDiskBytes + floppyBytes, 'hardDiskSectors': hardDiskBytes / 512,
+  'mouseQueueBytes': mouseQueueBytes, 'concurrentCommands': 1,
+};
 const parameters = {
-  'clockHz': clockRates, 'busWidths': [20, 24],
+  'clockHz': clockRates, 'busWidths': [20, 24, 32],
   'chipsets': {
-    '5150': { 'cpu': 8088, 'dips': 'sw1-required', 'speaker': false, 'monitor': 'color', 'fdcKiB': 360, 'hdc': null },
-    '5160': { 'cpu': 8088, 'dips': 'sw1-required', 'speaker': false, 'monitor': 'color', 'fdcKiB': 360, 'hdc': 'XT' },
-    '5170': { 'cpu': 80286, 'dips': 'absent', 'speaker': false, 'monitor': 'color', 'fdcKiB': 1200, 'hdc': 'AT' },
+    '5150': { 'cpu': [8088], 'dips': 'sw1-required', 'monitor': ['color', 'mono', 'none'], 'hdc': null },
+    '5160': { 'cpu': [8088, 80188], 'dips': 'sw1-required', 'monitor': ['color', 'mono', 'none'], 'hdc': 'XT' },
+    'mpc1600': { 'cpu': [8088], 'dips': 'sw1-required', 'monitor': ['color', 'mono', 'none'], 'hdc': null },
+    'z150': { 'cpu': [8088], 'dips': 'sw1-required', 'monitor': ['color', 'mono', 'none'], 'hdc': null },
+    'att6300': { 'cpu': [8086], 'dips': 'sw1-and-sw2-required', 'monitor': ['color', 'mono', 'none'], 'hdc': null },
+    '5170': { 'cpu': [80286, 80386], 'dips': 'absent', 'monitor': ['color', 'mono', 'ega', 'vga'], 'hdc': 'AT' },
+    'deskpro386': { 'cpu': [80286, 80386], 'dips': 'absent', 'monitor': ['color', 'mono', 'ega', 'vga'], 'hdc': 'AT' },
   },
-  'ram': { 'alignment': 4096, 'allocation': ['fixed', 'chipset-switches'], 'extendedRegions': 1,
-    'extendedBase': 0x100000, 'extendedMaxBytes': 0xf00000 },
-  'rom': { 'alignment': 4096, 'aliases': 'ordered-disjoint', 'roles': ['bios', 'basic', 'disk-option', 'expansion'] },
-  'video': { 'model': 'cga', 'count': 1, 'vramBytes': 16384, 'maxPixels': 1280 * 960,
-    'fontLayouts': ['ibm-cga-mda-8k', 'cga-2k'] },
-  'keyboard': { '20': ['us83'], '24': ['us84', 'us101'] },
-  'floppy': { 'slots': ['A', 'B'], 'mediaKiB': [360, 1200] },
-  'hardDisk': { 'positions': [0, 1], 'selectable': [0], 'types': { 'XT': 3, 'AT': 2 },
+  'ram': { 'alignment': 4096, 'allocation': ['fixed', 'chipset-switches'], 'regions32Bit': 8,
+    'sparseBusWidths': [20, 32], 'extendedBase24Bit': 0x100000, 'aggregateMaxBytes': ramBytes },
+  'rom': { 'alignment': 4096, 'aliases': 'ordered-disjoint', 'roles': ['bios', 'basic', 'disk-option', 'expansion', 'video-option'] },
+  'video': { 'models': ['mda', 'cga', 'vdu', 'ega', 'vga'], 'dual': ['cga,mda'], 'maxPixelsPerDisplay': 1440 * 900,
+    'egaSwitches': egaSwitches, 'irqs': [null, 2, 9], 'fontLayouts': ['ibm-cga-mda-8k', 'cga-2k', 'option-rom'] },
+  'keyboard': { '20': ['us83'], '24': ['us84', 'us101'], '32': ['us84', 'us101'] },
+  'floppy': { 'earlySlots': ['A', 'B', 'C', 'D'], 'cmosSlots': ['A', 'B'], 'mediaKiB': [360, 1200, 1440] },
+  'hardDisk': { 'positions': [0, 1], 'selectable': [0],
+    'types': { 'XT': [0, 1, 2, 3], 'AT': [1, 2, 4, 5, 10], 'COMPAQ': [1, 2, 4, 5, 10, 25, 35] },
     'interfaces': ['xt-dma', 'at-pio'] },
-  'peripherals': [],
+  'peripherals': ['serial', 'parallel', 'mouse', 'speaker'],
 };
 const operations = ['start', 'pause', 'resume', 'stop', 'reset', 'status', 'scan', 'releaseAll',
   'display', 'screenshot', 'exchange', 'capture', 'dispose'];
@@ -34,47 +58,82 @@ export function constructionProfile() {
   return structuredClone({
     'constructionVersions': [1], 'engineBaseline': engineBaseline, 'engineVersion': '2.30',
     'build': { 'COMPILED': true, 'DEBUG': false, 'MAXDEBUG': false, 'DEBUGGER': true, 'BACKTRACK': false,
-      'I386': true, 'PAGEBLOCKS': true, 'TYPEDARRAYS': true },
-    'components': ['bus', 'cpu', 'chipset', 'ram', 'rom', 'video', 'keyboard', 'fdc', 'hdc'],
+      'I386': true, 'PAGEBLOCKS': true, 'DESKPRO386': true, 'TYPEDARRAYS': true },
+    'id': 'pcx86-2.30-construction-b3', 'profileVersion': 1,
+    'components': ['bus', 'cpu', 'chipset', 'ram', 'rom', 'video', 'keyboard', 'fdc', 'hdc', 'serial', 'parallel', 'mouse'],
     'capabilities': capabilities, 'parameters': parameters, 'operations': operations,
+    'conditionalOperations': { 'mouse': 'peripheral.mouse' },
     'firmware': { 'formats': ['json5', 'json', 'bin', 'rom'], 'decodedMaxBytesPerUse': 512 * 1024, 'maxUses': 16 },
-    'capture': { 'mechanics': ['floppy', 'XT', 'AT'], 'qualification': 'synthetic-only', 'requiresStoppedCPU': true },
+    'capture': { 'mechanics': ['floppy', 'XT', 'AT', 'COMPAQ'], 'qualification': 'synthetic-only', 'requiresStoppedCPU': true },
+    'budgets': budgets,
     'instanceLimit': 'one active machine per document',
   });
 }
 
-function checkCapabilities(definition) {
+export function checkCapabilities(definition) {
   const unavailable = definition['capabilities'].filter(cap => !capabilities.includes(cap));
   const fail = (message, part = undefined) => { throw constructionError('capability', 'capability-unavailable', message, part); };
   if (unavailable.length) fail(`Runtime capabilities not compiled for generic construction: ${unavailable.join(', ')}.`);
   const parts = definition['components'];
   const find = type => parts.find(p => p['type'] === type);
   const board = find('chipset'), cpu = find('cpu'), fdc = find('fdc'), hdc = find('hdc'), kbd = find('keyboard');
+  const width = find('bus')['addressBits'];
   const allowed = parameters['chipsets'][board['model']];
-  const early = allowed['dips'] === 'sw1-required';
-  if (board['monitor'] !== allowed['monitor'] ||
-      (early ? !board['sw1'] : board['sw1'] !== undefined || board['sw2'] !== undefined))
+  const early = allowed['dips'] !== 'absent';
+  const twoDIPBanks = allowed['dips'] === 'sw1-and-sw2-required';
+  if (!allowed['monitor'].includes(board['monitor']) ||
+      (early ? !board['sw1'] || (twoDIPBanks && !board['sw2']) : board['sw1'] !== undefined || board['sw2'] !== undefined))
     fail('The board DIP and monitor combination is not supported.', board);
-  if (early && board['sw1'][1] !== '1')
+  if (early && board['sw1'][twoDIPBanks ? 4 : 1] !== '1')
     fail('The early-board coprocessor switch must be off.', board);
-  if (cpu['model'] !== allowed['cpu'] || !clockRates[cpu['model']].includes(cpu['hz']))
+  if (twoDIPBanks && board['sw2'][0] !== '1')
+    fail('The AT&T floppy switch must select 48 TPI for declared 360 KiB drives.', fdc);
+  if (!allowed['cpu'].includes(cpu['model']) || !clockRates[cpu['model']].includes(cpu['hz']))
     fail('The CPU model or clock is not supported on this chipset.', cpu);
-  if (!parameters['keyboard'][early ? '20' : '24'].includes(kbd['model']))
+  if (!parameters['keyboard'][width].includes(kbd['model']))
     fail('The keyboard is not supported on this chipset.', kbd);
-  if (fdc['slots'].length !== 2 || fdc['slots'].some(s => s['capacityKiB'] !== allowed['fdcKiB']))
-    fail('Only dual floppy slots of the reviewed board capacity are supported.', fdc);
+  if (!early && fdc['slots'].length > 2)
+    fail('CMOS floppy topology supports only slots A and B.', fdc);
   if (hdc && (hdc['model'] !== allowed['hdc'] || hdc['slots'][1]['constraint'] ||
-      (hdc['slots'][0]['constraint'] && hdc['slots'][0]['constraint']['type'] !== parameters['hardDisk']['types'][hdc['table']])))
-    fail('Only the reviewed controller and primary drive type are supported on this chipset.', hdc);
-  let extended = 0;
+      (hdc['slots'][0]['constraint'] && !parameters['hardDisk']['types'][hdc['table']]
+        .includes(hdc['slots'][0]['constraint']['type']))))
+    fail('Only the reviewed controller and primary-slot drive types are supported on this chipset.', hdc);
+  const displays = parts.filter(p => p['type'] === 'video');
+  if (displays.length > 1 && !parameters['video']['dual'].includes(displays.map(p => p['model']).sort().join(',')))
+    fail('Only CGA plus MDA has independent native port ownership.');
+  let extended = 0, totalRAM = 0;
   for (const p of parts) {
-    if (p['type'] === 'video' && p['screenWidth'] * p['screenHeight'] > parameters['video']['maxPixels'])
-      fail('Display exceeds the harness canvas budget.', p);
+    if (p['type'] === 'video') {
+      if (p['screenWidth'] * p['screenHeight'] > parameters['video']['maxPixelsPerDisplay'])
+        fail('Display exceeds the harness canvas budget.', p);
+      if ((p['switches'] && !egaSwitches.includes(p['switches'])) ||
+          (p['irq'] !== undefined && (!parameters['video']['irqs'].includes(p['irq']) || (early && p['irq'] === 9))))
+        fail('The video switch or IRQ setting is not supported.', p);
+      if (p['model'] === 'vdu' && (!['mono', 'color'].includes(board['monitor']) ||
+          p['memoryBytes'] !== (board['monitor'] === 'mono' ? 4096 : 16384)))
+        fail('VDU memory must match the adapter inferred from the board monitor.', p);
+      if (['cga', 'mda', 'vdu'].includes(p['model'])) {
+        const address = p['memoryBytes'] === 4096 ? 0xb0000 : 0xb8000;
+        if (parts.some(mapping => ['ram', 'rom'].includes(mapping['type']) &&
+            [mapping['address'], ...(mapping['aliases'] ?? [])].some(start =>
+              start < address + 0x8000 && address < start + mapping['length'])))
+          fail('A mapping intersects the native video mirrors.', p);
+      }
+    }
     if ((p['type'] === 'ram' || p['type'] === 'rom') && (p['address'] % 4096 || p['length'] % 4096))
       fail('This runtime requires full 4 KiB memory blocks.', p);
-    if (p['type'] === 'ram' && p['role'] === 'extended' &&
-        (early || ++extended > 1 || p['address'] !== parameters['ram']['extendedBase']))
-      fail('Only one contiguous AT extended RAM region starting at 1 MiB is supported.', p);
+    if (p['type'] === 'ram') {
+      totalRAM += p['length'];
+      if (totalRAM > ramBytes) fail('Physical RAM exceeds the aggregate allocation budget.', p);
+      if (p['role'] === 'compaq-high' &&
+          !parts.some(r => r['type'] === 'ram' && r['role'] === 'conventional' && r['length'] === 0xa0000))
+        fail('COMPAQ high memory requires 640 KiB of conventional memory.', p);
+      if ((p['role'] === 'sparse' && (!parameters['ram']['sparseBusWidths'].includes(width) ||
+          (width === 32 && p['address'] < 0x100000))) ||
+          (p['role'] === 'extended' && width !== 32 &&
+            (early || ++extended > 1 || p['address'] !== parameters['ram']['extendedBase24Bit'])))
+        fail('This RAM region is not supported by the board memory topology.', p);
+    }
     if (p['type'] === 'rom' && !parameters['rom']['roles'].includes(p['role']))
       fail('The ROM role is not supported.', p);
   }
@@ -182,7 +241,7 @@ export function prepareFloppy(fdc, index, input) {
       capacity > slot['capacityKiB'] || typeof selected['readOnly'] !== 'boolean')
     mediaFailure('Floppy selection does not match its controller, slot or exact geometry.');
   return { 'capacity': capacity, 'id': selected['id'], 'readOnly': selected['readOnly'],
-    'bytes': rawMedia(selected['bytes'], shape) };
+    'bytes': rawMedia(selected['bytes'], shape), 'chs': shape };
 }
 
 function prepareMedia(definition, input) {
@@ -204,18 +263,21 @@ function prepareMedia(definition, input) {
         selection['controller'] !== hdc['id'] || selection['slot'] !== index ||
         selection['table'] !== hdc['table'] || selection['driveType'] !== constraint['type'])
       mediaFailure('Hard disk selection does not match its controller, slot, table, type or exact CHS.');
+    if (chs.reduce((n, value) => n * value, 1) > hardDiskBytes) mediaFailure('Selected hard disk exceeds the byte budget.');
     return { id: selection['id'], type: constraint['type'], chs, bytes: rawMedia(selection['bytes'], chs) };
   });
   return { floppies, hardDisks };
 }
 
-export async function prepareConstruction(input) {
+export async function prepareConstruction(input, signal = undefined) {
   const request = dataRecord(input, ['definition', 'firmware', 'media']);
   if (!request) throw constructionError('structure', 'invalid_field', 'Invalid construction request envelope.');
   const definition = await verifyDefinition(request['definition']);
   checkCapabilities(definition);
-  const media = prepareMedia(definition, request['media']);
+  if (signal?.aborted) throw constructionError('device', 'device-readiness', 'Construction was cancelled.');
   const { buffers, checks } = prepareFirmware(definition, request['firmware']);
   await Promise.all(checks.map(check => check()));
+  if (signal?.aborted) throw constructionError('device', 'device-readiness', 'Construction was cancelled.');
+  const media = prepareMedia(definition, request['media']);
   return { definition, buffers, ...media };
 }

@@ -1,5 +1,8 @@
 # B4-R1-B3 capability backlog
 
+This is the historical B2 handoff. See the [B3 profile](b3-capability-matrix.md) for delivered capabilities
+and the [B3 report](b3-completion-report.md) for what remains.
+
 `ibm-xt-ega.json` and `deskpro-386.json` already pass exact v1 semantics and digest verification.
 The compiled generic profile deliberately refuses both. B3 should extend the closed registry by
 capability, not by selector or digest. Do not generalize launch or writable media eligibility

@@ -10,20 +10,27 @@ const constructorRegistry = {
         'id': id, 'addr': p['address'], 'size': p['allocation'] === 'fixed' ? p['length'] : 0, 'test': p['biosTest']
     }),
     'rom': (p, id) => new ROMx86({ 'id': id, 'addr': p['address'], 'size': p['length'], 'alias': p['aliases'] }),
-    'video': (p, id) => {
+    'video': (p, id, plan) => {
         const canvas = /** @type {HTMLCanvasElement} */ (document.createElement('canvas'));
         canvas.width = p['screenWidth'];
         canvas.height = p['screenHeight'];
         // The harness sends scancodes and does not expose fullscreen or pointer lock.
         Object.defineProperty(canvas, 'requestPointerLock', { value: null });
+        const listen = canvas.addEventListener.bind(canvas);
+        Object.defineProperty(canvas, 'addEventListener', { value: (name, listener, options) => listen(name, listener,
+            { ...(typeof options === 'boolean' ? { capture: options } : options), signal: plan.listeners.signal }) });
         const context = /** @type {CanvasRenderingContext2D|null} */ (canvas.getContext('2d'));
         if (!context) throw constructionError('device', 'display-unavailable', 'Canvas 2D is unavailable.', p);
         return new Videox86({
             'id': id, 'model': p['model'], 'memory': p['memoryBytes'],
+            'switches': p['switches'], 'irq': p['irq'] === null ? -1 : p['irq'],
             'screenWidth': canvas.width, 'screenHeight': canvas.height,
         }, canvas, context, undefined, undefined, []);
     },
     'keyboard': (p, id) => new Keyboardx86({ 'id': id, 'model': p['model'] }),
+    'serial': (p, id) => new SerialPort({ 'id': id, 'adapter': p['adapter'] }),
+    'parallel': (p, id) => new ParallelPort({ 'id': id, 'adapter': p['adapter'] }),
+    'mouse': (p, id) => new Mouse({ 'id': id, 'serial': `part-${p['serial']}`, 'scaleMouse': 1 }),
     'fdc': (p, id) => new FDC({ 'id': id }),
     'hdc': (p, id, plan) => new HDC({ 'id': id, 'type': p['model'],
         'drives': plan.hardDisks[0] ? [{ 'type': plan.hardDisks[0].type }] : [] }),
@@ -53,21 +60,28 @@ function genericKey(sequence) {
 async function initializeConstruction(request) {
     if (genericDispose) throw failure('instance-in-use', 'Only one construction may be active per document.');
     genericDispose = dispose;
-    let namespace = '', timeout, rejectReadiness, fdcPart, entries, executing = false;
+    let namespace = '', timeout, rejectReadiness, fdcPart, entries, mouse, mouseSerial, compaqRAM, speaker, executing = false;
+    let displays = [];
+    const listeners = new AbortController();
     const held = new Map();
     function release() {
         if (held.size && cpu?.flags.running) floppyHooks['scan']([...held.values()].reverse().flat(), 0);
+        if (mouse?.isActive()) {
+            mouse.clickMouse(Mouse.BUTTON.LEFT, false);
+            mouse.clickMouse(Mouse.BUTTON.RIGHT, false);
+        }
         held.clear();
         releaseKeys();
     }
-    function dispose() {
+    async function dispose() {
         if (genericDispose !== dispose) return;
         try {
             clearTimeout(timeout);
+            listeners.abort();
             if (rejectReadiness) rejectReadiness(failure('device-readiness', 'Construction was cancelled.'));
             if (namespace) {
                 if (cpu) {
-                    // Stop even if key release or power-down later fails.
+                    // Stop even if power-down later fails.
                     if (cpu.flags.running) cpu.stopCPU();
                     cpu.scheduleRunCPU = function() {};
                     if (cpu.idRunTimeout > 0) clearTimeout(cpu.idRunTimeout);
@@ -77,6 +91,7 @@ async function initializeConstruction(request) {
                 if (cmp?.flags.powered) cmp.powerOff(false, true);
             }
         } finally {
+            const audio = speaker?.contextAudio;
             if (namespace) {
                 if (cpu) cpu.aTimers.length = 0;
                 for (const component of Component.getComponents(`${namespace}.`) ?? []) component.fnReady = null;
@@ -84,11 +99,13 @@ async function initializeConstruction(request) {
             }
             cmp = cpu = hdc = fdc = kbd = video = disk = geometry = pending = active = null;
             namespace = '';
-            rejectReadiness = entries = fdcPart = null;
+            rejectReadiness = entries = fdcPart = mouse = mouseSerial = compaqRAM = speaker = null;
+            displays = [];
             bayCount = generation = 0;
             aborted = false;
             state = 'created';
             genericDispose = undefined;
+            if (audio && audio['state'] !== 'closed') await audio['close']();
         }
     }
     const ensure = () => {
@@ -99,12 +116,34 @@ async function initializeConstruction(request) {
         const result = status();
         result['busy'] = result['busy'] || floppyBusy();
         result['floppies'] = floppyDrives();
+        result['floppyMotors'] = fdcPart['slots'].map((_, index) => !!(fdc.regOutput & (FDC.REG_OUTPUT.MOTOR_D0 << index)));
         result['width'] = video?.canvasBuffer?.width ?? 0;
         result['height'] = video?.canvasBuffer?.height ?? 0;
         result['mode'] = video?.nMode ?? null;
-        result['leds'] = cpu.model === X86.MODEL_80286 ? floppyHooks['screen']()?.['leds'] ?? null : null;
+        result['displays'] = displays.map(({ part, device }) => displayState(part, device));
+        result['leds'] = cpu.model >= X86.MODEL_80286 ? floppyHooks['screen']()?.['leds'] ?? null : null;
         result['cmos'] = cmosReport();
         return result;
+    }
+    function displayState(part, device) {
+        return { 'id': part['id'], 'adapter': device.nCard, 'monitor': device.nMonitorType ?? null,
+            'mode': device.nMode ?? null, 'address': device.addrBuffer, 'apertureBytes': device.sizeBuffer,
+            'width': device.canvasBuffer?.width ?? 0, 'height': device.canvasBuffer?.height ?? 0 };
+    }
+    function selectDisplay(id) {
+        if (id === null && displays.length === 1) return displays[0];
+        const display = displays.find(row => row.part['id'] === id);
+        if (!display) throw failure('invalid-input', 'Select a display by its exact component ID.');
+        return display;
+    }
+    function pruneInactiveDisks() {
+        const mounted = new Set([disk, ...fdc.aDrives.map(drive => drive.disk)]);
+        const components = globals.pcjs['components'];
+        for (let index = components.length - 1; index >= 0; index--) {
+            const device = components[index];
+            if (device instanceof Disk && device.idMachine === namespace && !mounted.has(device))
+                components.splice(index, 1);
+        }
     }
     function cmosReport() {
         const data = fdc.chipset.abCMOSData;
@@ -127,14 +166,31 @@ async function initializeConstruction(request) {
     function verifyPoweredMemory() {
         const memory = memoryReport(), cmos = cmosReport();
         if (cmos && (cmos['baseKiB'] !== memory.find(row => row['address'] === 0)['bytes'] / 1024 ||
-            cmos['extendedKiB'] !== memory.filter(row => row['address'] >= 0x100000)
+            cmos['extendedKiB'] !== memory.filter(row => row['address'] >= 0x100000 && row['id'] !== compaqRAM?.idComponent)
                 .reduce((total, row) => total + row['bytes'] / 1024, 0)))
             throw failure('bus-initialization', 'AT CMOS memory totals differ from the native RAM mappings.');
+        if (compaqRAM && (!compaqRAM.controller ||
+            cmp.bus.getMemoryBlocks(0x80c00000, 4096)[0].type !== Memoryx86.TYPE.CTRL))
+            throw failure('bus-initialization', 'Native COMPAQ controller register block was not allocated.');
+        for (const { part, device } of displays) {
+            const model = part['model'] === 'vdu' ?
+                (part['memoryBytes'] === 4096 ? 'mda' : 'cga') : part['model'];
+            const card = Videox86.MODEL[model][0];
+            const native = card >= Videox86.CARD.EGA ? device.cardEGA : device.cardActive;
+            if (device.nCard !== card || native.cbMemory !== part['memoryBytes'] ||
+                !device.sizeBuffer || cmp.bus.getMemoryBlocks(device.addrBuffer, device.sizeBuffer)
+                    .some(block => block.type !== Memoryx86.TYPE.VIDEO))
+                throw failure('bus-initialization', 'Effective native video card, VRAM or aperture differs from the definition.', part);
+        }
     }
     async function execute(name, payload) {
         switch (name) {
         case 'status': return nativeStatus();
-        case 'display': return floppyHooks['screen']();
+        case 'display': {
+            const { part, device } = selectDisplay(payload);
+            return { ...displayState(part, device), 'canvas': device.canvasBuffer,
+                'leds': floppyHooks['screen']()?.['leds'] ?? null };
+        }
         case 'releaseAll':
             release();
             return nativeStatus();
@@ -142,9 +198,11 @@ async function initializeConstruction(request) {
             try {
                 operate('start');
                 if (!cpu.flags.running) throw failure('bus-initialization', 'Native CPU did not start.');
+                if (mouse && mouse.componentDevice !== mouseSerial)
+                    throw failure('bus-initialization', 'Native serial mouse did not bind to its declared adapter.');
                 verifyPoweredMemory();
             } catch (error) {
-                dispose();
+                await dispose();
                 throw error;
             }
             return nativeStatus();
@@ -156,7 +214,7 @@ async function initializeConstruction(request) {
         case 'resume':
             operate('resume');
             if (!cpu.flags.running) {
-                dispose();
+                await dispose();
                 throw failure('bus-initialization', 'Native CPU did not resume.');
             }
             return nativeStatus();
@@ -166,13 +224,28 @@ async function initializeConstruction(request) {
             if (state !== 'running' && state !== 'paused') throw failure('invalid-state', 'Construction is not powered.');
             release();
             try {
+                if (compaqRAM) compaqRAM.controller.restore([CompaqController.MAPPINGS.DEFAULT, CompaqController.RAMSETUP.DEFAULT]);
                 operate('reset');
                 verifyPoweredMemory();
             } catch (error) {
-                dispose();
+                await dispose();
                 throw error;
             }
             return nativeStatus();
+        case 'mouse': {
+            if (!mouse?.isActive()) throw failure('invalid-state', 'The guest serial mouse is not active.');
+            if (!Array.isArray(payload) || payload.length !== 3 || ![...payload].every(Number.isInteger) ||
+                Math.abs(payload[0]) > 127 || Math.abs(payload[1]) > 127 || payload[2] < 0 || payload[2] > 3)
+                throw failure('invalid-input', 'Expected bounded relative mouse movement and two button bits.');
+            // Leave room for one motion packet, two button changes and their releases.
+            if (mouseSerial.getReceiveCount() > mouseQueueBytes - 15 ||
+                Math.abs(mouse.xDelta + payload[0]) > 127 || Math.abs(mouse.yDelta + payload[1]) > 127)
+                throw failure('input-backpressure', 'The guest serial mouse is not draining input.');
+            mouse.clickMouse(Mouse.BUTTON.LEFT, !!(payload[2] & 1));
+            mouse.clickMouse(Mouse.BUTTON.RIGHT, !!(payload[2] & 2));
+            mouse.moveMouse(payload[0], payload[1]);
+            return nativeStatus();
+        }
         case 'scan': {
             const key = genericKey(payload);
             if (!key) throw failure('invalid-input', 'Expected a supported Set-1 scancode sequence.');
@@ -191,17 +264,23 @@ async function initializeConstruction(request) {
             const index = fdcPart['slots'].findIndex(value => value['id'] === slot);
             if (index < 0 || !payload || !own(payload, 'medium'))
                 throw constructionError('media', 'media-geometry', 'Unknown exchange slot or missing selection.');
+            if (floppyBusy()) throw failure('media-busy', 'Floppy exchange requires an idle controller.');
             const replacement = prepareFloppy(fdcPart, index, payload['medium']);
-            const exports = floppyHooks['exchange'](index, replacement);
-            return { ...nativeStatus(), 'exports': exports };
+            try {
+                const exports = floppyHooks['exchange'](index, replacement, replacement?.['chs']);
+                return { ...nativeStatus(), 'exports': exports };
+            } finally {
+                pruneInactiveDisks();
+            }
         }
         case 'screenshot': {
-            const canvas = video.canvasBuffer;
+            const { part, device } = selectDisplay(payload);
+            const canvas = device.canvasBuffer;
             if (!canvas?.width || !canvas.height) throw failure('display-unavailable', 'No guest framebuffer is available.');
             const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
             ensure();
             if (!png || png.size > 8388608) throw failure('display-unavailable', 'PNG encoding failed or exceeded the size limit.');
-            return { ...nativeStatus(), 'png': png };
+            return { ...nativeStatus(), 'display': part['id'], 'png': png };
         }
         case 'capture': {
             if (state !== 'paused' || cpu.flags.running)
@@ -209,19 +288,19 @@ async function initializeConstruction(request) {
             if (floppyBusy() || status()['busy']) return nativeStatus();
             if (aborted) throw failure('capture-unstable', 'An incomplete hard disk write was aborted; stable capture refused.');
             const before = generation;
-            const hard = capture();
-            if (hard['busy']) return nativeStatus();
-            let exports;
+            let hard, exports;
             try {
+                hard = capture();
+                if (hard['busy']) return nativeStatus();
                 exports = floppyHooks['captureFloppies']();
             } catch (cause) {
-                const error = failure('capture-unstable', 'A floppy could not be captured as a stable RAW image.');
+                const error = failure('capture-unstable', 'A disk could not be captured as a stable RAW image.');
                 error.cause = cause;
                 throw error;
             }
             if (before !== generation || cpu.flags.running || floppyBusy())
                 throw failure('capture-unstable', 'Media changed during capture.');
-            dispose();
+            await dispose();
             return { 'state': 'disposed', 'exports': exports, ...(hard['image'] && { 'image': hard['image'] }) };
         }
         default:
@@ -230,7 +309,7 @@ async function initializeConstruction(request) {
     }
     async function command(name, payload = null) {
         if (name === 'dispose') {
-            dispose();
+            await dispose();
             return { 'state': 'disposed' };
         }
         ensure();
@@ -243,7 +322,7 @@ async function initializeConstruction(request) {
         }
     }
     try {
-        const plan = await prepareConstruction(request);
+        const plan = await prepareConstruction(request, listeners.signal);
         if (genericDispose !== dispose) throw failure('device-readiness', 'Construction was cancelled.');
         const parts = plan.definition['components'];
         const find = type => parts.find(p => p['type'] === type);
@@ -251,6 +330,7 @@ async function initializeConstruction(request) {
         const hdcPart = find('hdc');
         const busPart = find('bus');
         plan.floppyTypes = fdcPart['slots'].map(s => s['capacityKiB']);
+        plan.listeners = listeners;
         const hardSelection = plan.hardDisks[0] ?? null;
         geometry = hardSelection?.chs ?? null;
         // Equal-length random prefixes cannot collide with Component.destroyMachine's prefix lookup.
@@ -266,17 +346,23 @@ async function initializeConstruction(request) {
         for (const part of [...first, ...parts.filter(part => !first.includes(part))]) {
             const type = part['type'];
             // Native Bus/FPU/Computer IDs are reserved; never turn definition IDs into native role IDs.
-            const id = `${namespace}.${type === 'bus' ? 'bus' : `part-${part['id']}`}`;
+            const localId = type === 'bus' ? 'bus' : type === 'ram' && part['role'] === 'compaq-high' ?
+                'ramCPQ' : `part-${part['id']}`;
+            const id = `${namespace}.${localId}`;
             const device = constructorRegistry[type](part, id, plan);
             devices.set(type, device);
             local.set(part['id'], device);
         }
         entries = parts.map(part => ({ part, device: local.get(part['id']) }));
+        displays = entries.filter(row => row.part['type'] === 'video');
         cpu = devices.get('cpu');
-        video = devices.get('video');
+        video = displays[0].device;
         kbd = devices.get('keyboard');
         fdc = devices.get('fdc');
         hdc = devices.get('hdc');
+        mouse = devices.get('mouse');
+        mouseSerial = mouse && local.get(find('mouse')['serial']);
+        compaqRAM = entries.find(row => row.part['role'] === 'compaq-high')?.device;
 
         // Register every component before the suspended Computer invokes initBus in registration order.
         // ROMs and fonts stay unready until private bytes are mapped below.
@@ -284,16 +370,18 @@ async function initializeConstruction(request) {
             { 'id': namespace, 'autoPower': false, 'diagnostics': 0, 'floppyDrives': plan.floppyTypes }, true);
         const board = find('chipset');
         const chipset = devices.get('chipset');
+        speaker = chipset;
         if (cmp.bus.nBusWidth !== busPart['addressBits'] || cpu.model !== find('cpu')['model'] ||
             cpu.getBaseCyclesPerSecond() !== find('cpu')['hz'] || kbd.model.toLowerCase() !== find('keyboard')['model'] ||
-            chipset.model !== ChipSet.MODELS[board['model']] || chipset.getDIPVideoMonitor() !== ChipSet.MONITOR.COLOR ||
+            chipset.model !== ChipSet.MODELS[board['model']] || chipset.getDIPVideoMonitor() !== monitors[board['monitor']] ||
             !!chipset.volumeInit !== board['speaker'] ||
             ['sw1', 'sw2'].some((bank, index) => board[bank] && chipset.aDIPSwitches[index][0] !== dip(board[bank])) ||
-            fdc.chipset !== chipset || (hdc && hdc.chipset !== chipset))
+            kbd.chipset !== chipset || fdc.chipset !== chipset || (hdc && hdc.chipset !== chipset))
             throw failure('bus-initialization', 'Native bus, CPU, keyboard or chipset wiring differs from the definition.');
         for (const { part, device } of entries) {
             if (part['type'] === 'rom') {
-                device.abROM = Array.from(new Uint8Array(plan.buffers.get(part['firmware'])));
+                const bytes = Array.from(new Uint8Array(plan.buffers.get(part['firmware'])));
+                device.abROM = bytes;
                 device.sFilePath = 'private-firmware';
                 device.copyROM();
                 const original = cmp.bus.getMemoryBlocks(part['address'], part['length']);
@@ -301,8 +389,14 @@ async function initializeConstruction(request) {
                     part['aliases'].some(address => cmp.bus.getMemoryBlocks(address, part['length'])
                         .some((block, index) => block !== original[index])))
                     throw failure('bus-initialization', 'Native ROM mapping or alias does not match the definition.', part);
+                if (part['notify']) {
+                    const target = local.get(part['notify']['video']);
+                    target.onROMLoad(bytes, part['notify']['offsets']);
+                    if (!same(target.aFontOffsets ?? [], part['notify']['offsets']))
+                        throw failure('bus-initialization', 'Native video did not apply the ordered ROM font route.', part);
+                }
             }
-            if (part['type'] === 'video') {
+            if (part['type'] === 'video' && part['font']['kind'] === 'asset') {
                 const font = part['font'];
                 device.setFontData(Array.from(new Uint8Array(plan.buffers.get(font['firmware']))),
                     font['layout'] === 'cga-2k' ? [0] : [0x1800, 0]);
@@ -323,16 +417,25 @@ async function initializeConstruction(request) {
             throw failure('media-geometry', 'Native hard disk controller differs from the selected topology.', hdcPart);
         if (hardSelection) {
             // Native HDC creates a local placeholder when provisioned; replace it only after geometry checks.
-            if (hdc.aDrives[0].type !== hardSelection.type)
+            const nativeShape = DRIVE_TYPES[hdc.iDriveCtrl][hardSelection.type];
+            if (hdc.aDrives[0].type !== hardSelection.type || !nativeShape ||
+                !same(hardSelection.chs, [nativeShape[0], nativeShape[1], nativeShape[2] || 17, nativeShape[3] || 512]))
                 throw failure('media-geometry', 'Native hard disk type does not match the selection.', hdcPart);
-            attach(hardSelection.bytes);
+            attach(hardSelection.bytes, true);
         }
         const cmos = cmosReport();
-        if (cmos && (cmos['floppyTypes'] !== 0x22 || cmos['hardDiskTypes'] !== (hardSelection ? hardSelection.type << 4 : 0)))
-            throw failure('media-geometry', 'Native AT CMOS drive types differ from the selected topology.');
-        for (const [index, selected] of plan.floppies.entries()) {
-            if (selected) floppyHooks['exchange'](index, selected);
+        if (cmos) {
+            const types = plan.floppyTypes.map(size => size === 1440 ? 4 : size === 1200 ? 2 : 1);
+            const type = hardSelection?.type ?? 0;
+            if (cmos['floppyTypes'] !== ((types[0] << 4) | (types[1] ?? 0)) ||
+                cmos['hardDiskTypes'] !== (Math.min(type, 15) << 4) ||
+                (type > 15 && chipset.abCMOSData[ChipSet.CMOS.ADDR.EXTHDRIVE0] !== type))
+                throw failure('media-geometry', 'Native AT CMOS drive types differ from the selected topology.');
         }
+        for (const [index, selected] of plan.floppies.entries()) {
+            if (selected) floppyHooks['exchange'](index, selected, selected['chs']);
+        }
+        pruneInactiveDisks();
         const floppyTopology = fdcPart['slots'].map((slot, index) => {
             const mounted = fdc.aDrives[index].disk;
             return mounted ? { 'id': plan.floppies[index]['id'], 'chs': mounted.info(),
@@ -363,26 +466,34 @@ async function initializeConstruction(request) {
                 [part['role'], device.addrROM, device.sizeROM, device.addrAlias]),
             'memory': memoryReport(), 'video': { 'model': video.model, 'memoryBytes': video.cbMemory,
                 'width': video.cxScreen, 'height': video.cyScreen, 'fontOffsets': video.aFontOffsets },
+            'displays': displays.map(({ part, device }) => ({ ...displayState(part, device), 'model': part['model'],
+                'memoryBytes': device.cbMemory, 'irq': device.nIRQ ?? null, 'switches': device.bEGASwitches,
+                'fontOffsets': device.aFontOffsets })),
+            'peripherals': entries.filter(({ part }) => ['serial', 'parallel', 'mouse'].includes(part['type']))
+                .map(({ part, device }) => part['type'] === 'mouse' ? { 'id': part['id'], 'serial': part['serial'] } :
+                    { 'id': part['id'], 'adapter': device.iAdapter, 'port': device.portBase, 'irq': device.nIRQ }),
             'keyboard': kbd.model.toLowerCase(),
             'floppy': { 'id': fdcPart['id'], 'slots': fdcPart['slots'], 'selected': floppyTopology },
-            'hardDisk': hardTopology, 'operations': constructionProfile()['operations'],
+            'hardDisk': hardTopology, 'operations': [...operations, ...(mouse ? ['mouse'] : [])],
         };
         state = 'ready';
         return { 'effective': structuredClone(effective), 'command': command };
     } catch (error) {
-        dispose();
+        await dispose();
         throw error;
     }
 }
 
 delete window['emuCatPCx86'];
-window.addEventListener('pagehide', () => { if (genericDispose) genericDispose(); });
+window.addEventListener('pagehide', () => {
+    genericDispose?.().catch(() => console.error('Native construction disposal failed.'));
+});
 window['emuCatPCx86ConstructionHarness'] = {
     'profile': () => ({ ...constructionProfile(), 'build': {
         'COMPILED': COMPILED, 'DEBUG': DEBUG, 'MAXDEBUG': MAXDEBUG, 'DEBUGGER': DEBUGGER,
-        'BACKTRACK': BACKTRACK, 'I386': I386, 'PAGEBLOCKS': PAGEBLOCKS, 'TYPEDARRAYS': TYPEDARRAYS
+        'BACKTRACK': BACKTRACK, 'I386': I386, 'PAGEBLOCKS': PAGEBLOCKS, 'DESKPRO386': DESKPRO386, 'TYPEDARRAYS': TYPEDARRAYS
     } }),
     'initialize': initializeConstruction,
-    'disposeActive': () => { if (genericDispose) genericDispose(); },
+    'disposeActive': () => genericDispose?.(),
     'registrySize': () => Component.getComponents().length,
 };
