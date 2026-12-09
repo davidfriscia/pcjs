@@ -5,9 +5,11 @@ The ABI 2 bridge and its three selectors still use the existing engine hooks. No
 production archive member, runtime origin, or release pin is changed.
 
 - [B4 parity and data-driven variant](b4-parity.md)
-- [Proposed wire protocol](abi-proposal.md)
-- [B4-R1-B3 capability backlog](extended-capabilities.md)
-- [Completion and verification report](completion-report.md)
+- [B3 runtime capability matrix](b3-capability-matrix.md)
+- [B3 inventory coverage](b3-inventory-coverage.md)
+- [Proposed ABI 3 wire protocol](abi-proposal.md) and [EmuCat handoff](b3-emucat-handoff.md)
+- [B3 completion report](b3-completion-report.md)
+- Historical B2 [completion and verification](completion-report.md) and [handoff backlog](extended-capabilities.md)
 
 ## Interoperability and provenance
 
@@ -52,7 +54,8 @@ No v1 extension is required for the implemented subset.
    original bytes nor a callback with which to retrieve them.
 2. **Native registration.** [`registry.js`](registry.js) maps a closed set of component types to
    native constructors. Each session gets a random machine prefix; definition IDs are case-sensitive,
-   stable suffixes, separate from the internal Computer, Bus and FPU IDs. Register CPU then ChipSet:
+   stable suffixes, separate from the internal Computer, Bus and FPU IDs. Only the typed COMPAQ
+   high-memory role receives native `ramCPQ`. Register CPU then ChipSet:
    native Computer powers and resets by registration order, and ChipSet resets CMOS totals before RAM
    adds them. Preserve relative definition order for all other devices, and preserve the input order
    in the effective definition report. This is a fixed native lifecycle dependency, not a graph
@@ -62,7 +65,8 @@ No v1 extension is required for the implemented subset.
    user-selected native constructor name is passed. Development and production both use the
    resource/range/storage/navigation restrictions in [`engine-hooks.js`](../engine-hooks.js).
 4. **Firmware and media.** `ROMx86.copyROM` installs private bytes and ordered aliases; the constructor
-   checks native ROM blocks and alias identity. `Videox86.setFontData` takes exact CGA offsets.
+   checks native ROM blocks and alias identity. `Videox86.setFontData` takes exact standalone offsets;
+   typed video option ROM routes call native `onROMLoad` after mapping and alias verification.
    The existing raw disk loader compares effective geometry and mounts only explicit selections.
    An absent HDD controller is distinct from an empty controller, and an empty controller creates
    no HDD media. AT verifies CMOS drive types and checks actual memory totals on Start and Reset.
@@ -71,7 +75,8 @@ No v1 extension is required for the implemented subset.
    before the CPU is started. Native RAM allocation and power-time display initialization occur on
    Start; the readiness response does not pretend those resources are already powered.
 6. **Lifecycle and cleanup.** The handle supports explicit start, pause, resume, stop (powered,
-   resumable stop), reset, Set-1 input/release, framebuffer, PNG, floppy exchange, stable capture and
+   resumable stop), reset, Set-1 input/release, supported serial mouse input, per-display framebuffer
+   and PNG, floppy exchange, stable capture and
    dispose. One operation may run at a time. One machine is admitted per document; distinct documents
    can run independently. Disposal cancels readiness and CPU timers, releases native callbacks and
    registrations, and drops drive/ROM references. Initialization failure follows the same cleanup
@@ -86,24 +91,14 @@ or new hardware qualification is implied.
 ## Capability profile
 
 The compiled `profile()` is an inspection mechanism for the harness, not an authorization claim.
-The actual build defines are `COMPILED`, `DEBUGGER`, `I386`, `PAGEBLOCKS` and `TYPEDARRAYS` enabled,
+The actual build defines are `COMPILED`, `DEBUGGER`, `I386`, `PAGEBLOCKS`, `DESKPRO386` and `TYPEDARRAYS` enabled,
 `DEBUG`, `MAXDEBUG`, and `BACKTRACK` disabled. A compiled constant or native source class alone
 does not expose a generic capability.
 
-| Area | Supported construction parameters |
-| --- | --- |
-| CPU / bus | 8088 at 4,772,727 Hz / 20 bits; 80286 at 6 or 8 MHz / 24 bits. |
-| Board | 5150 or 5160 with explicit SW1, optional valid SW2, and coprocessor switch off; 5170 with native derived switches. Color monitor; speaker off. |
-| Memory | Contract-valid conventional fixed or switch-derived RAM; one optional contiguous AT extended region from 1 MiB; 4 KiB aligned runtime mappings. Mapped BIOS/BASIC/disk-option/expansion ROM, and ordered disjoint native aliases. |
-| Video | Single CGA, 16 KiB VRAM, at most 1,228,800 canvas pixels; 8 KiB IBM or 2 KiB CGA character ROMs. |
-| Keyboard | US83 on 20-bit boards; US84 or US101 on the AT. |
-| Floppy | A/B, dual native 360 KiB on early boards, dual native 1200 KiB on AT. Explicitly selected 360 KiB media and, on AT only, 1200 KiB media. No hard-disk exchange. |
-| Hard disk | Optional XT DMA/XT table on 5160, AT PIO/AT table on 5170. Select only slot 0, XT type 3 or AT type 2, with exact CHS. Both controller positions remain visible; slot 1 has no selection. |
-| Other | No generic speaker, serial, parallel, mouse, FPU selection, multi-video, option-ROM video notifications, 32-bit, sparse or COMPAQ high memory. |
-
-Engine representability, compiled support, readiness and guest qualification are separate gates.
-The two extended positive vectors validate but are rejected at the capability gate. Nothing here
-changes EmuCat eligibility or claims guest POST, writing with a real OS, or a production release.
+See the [exact B3 profile](b3-capability-matrix.md) for combinations, operations, and ceilings. The
+unchanged EGA and DeskPro vectors now construct with authorized synthetic bytes, including their
+original peripherals. This does not qualify real firmware or guest execution, change EmuCat eligibility,
+or publish a production runtime.
 
 ## Run the compiled harness
 

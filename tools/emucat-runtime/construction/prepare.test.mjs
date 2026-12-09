@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { requiredCapabilities } from './definition.mjs';
 import { constructionProfile, prepareConstruction } from './prepare.mjs';
 import { curated, fixture, floppyMedium, hardMedium, part, rehash, requestFor } from './test-data.mjs';
 
@@ -93,18 +94,21 @@ test('no controller is not an empty controller and admitted bytes are copied', a
   await assert.rejects(prepareConstruction(no), { code: 'media-geometry' });
 });
 
-test('valid native and extended definitions fail closed with explicit unavailable capabilities', async () => {
-  for (const [name, missing] of [['ibm-pc-5150', 'peripheral.parallel'], ['ibm-xt-5160', 'chipset.speaker'],
-    ['ibm-at-5170', 'peripheral.mouse'], ['ibm-xt-ega', 'video.ega'], ['deskpro-386', 'disk-table.COMPAQ']]) {
+test('extended definitions retain the pinned digest and unsupported features fail closed', async () => {
+  for (const name of ['ibm-pc-5150', 'ibm-xt-5160', 'ibm-at-5170', 'ibm-xt-ega', 'deskpro-386']) {
     const d = fixture(name);
-    await assert.rejects(prepareConstruction({ definition: d, firmware: [], media: null }),
-      { code: 'capability-unavailable', message: new RegExp(missing.replace('.', '\\.')) });
+    assert.equal((await prepareConstruction(requestFor(d))).definition.digest, d.digest);
   }
+  const d = fixture('ibm-pc-5150');
+  part(d, 'keyboard').model = 'us62';
+  d.capabilities = requiredCapabilities(d.components);
+  await assert.rejects(prepareConstruction(requestFor(rehash(d))),
+    { code: 'capability-unavailable', message: /keyboard\.us62/ });
 });
 
 test('valid but unreviewed parameter combinations cannot bypass capability tokens', async () => {
   const d = at();
-  part(d, 'hdc').slots[0].constraint = { type: 4, chs: [940, 8, 17, 512] };
+  part(d, 'hdc').slots[1].constraint = { type: 4, chs: [940, 8, 17, 512] };
   await assert.rejects(prepareConstruction(requestFor(rehash(d))), { code: 'capability-unavailable', component: part(d, 'hdc').id });
   part(d, 'cpu').hz = 7_500_000;
   await assert.rejects(prepareConstruction(requestFor(rehash(d))), { code: 'capability-unavailable', component: part(d, 'cpu').id });
@@ -114,4 +118,12 @@ test('valid but unreviewed parameter combinations cannot bypass capability token
   const profile = constructionProfile();
   profile.capabilities.pop();
   assert.notDeepEqual(constructionProfile().capabilities, profile.capabilities);
+});
+
+test('oversized sparse RAM is refused before any private media validation', async () => {
+  const d = fixture('deskpro-386');
+  d.components.push({ ...part(d, 'ram'), id: 'ramTooLarge', role: 'sparse', address: 0x90000000, length: 32 * 1024 * 1024 });
+  d.capabilities = requiredCapabilities(d.components);
+  await assert.rejects(prepareConstruction({ definition: rehash(d), firmware: [], media: null }),
+    { code: 'capability-unavailable', component: 'ramTooLarge', message: /aggregate allocation budget/ });
 });

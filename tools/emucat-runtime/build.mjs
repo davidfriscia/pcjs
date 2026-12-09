@@ -99,7 +99,19 @@ try {
   await writeFile(join(stage, 'machines', 'machines.json'), JSON.stringify({ shared: manifest.shared, pcx86: machine }));
   for (const name of enginePaths) {
     const original = inputs[name].toString();
-    const strict = original.replace(/\beval\(/g, 'parseEmuCatJSON(');
+    let strict = original.replace(/\beval\(/g, 'parseEmuCatJSON(');
+    if (construction && name === 'machines/pcx86/modules/v2/disk.js') {
+      // Preserve the native RAW sector decoder for caller-authorized drive geometry.
+      const signature = '    buildDisk(buffer, fModified, message)';
+      const geometry = '        if (nCylinders) {';
+      const infer = 'let diskFormat = DiskAPI.GEOMETRIES[cbDiskData];';
+      assert.equal(strict.split(signature).length, 2, 'Unexpected Disk.buildDisk signature');
+      assert.equal(strict.split(geometry).length, 2, 'Unexpected Disk.buildDisk geometry branch');
+      assert.equal(strict.split(infer).length, 2, 'Unexpected Disk.buildDisk length fallback');
+      strict = strict.replace(signature, `${signature.slice(0, -1)}, exactDriveGeometry = false)`)
+        .replace(geometry, '        if (!exactDriveGeometry && nCylinders) {')
+        .replace(infer, 'let diskFormat = exactDriveGeometry ? undefined : DiskAPI.GEOMETRIES[cbDiskData];');
+    }
     if (original !== strict) await writeFile(join(stage, name), strict);
   }
   let hooks = recipe['engine-hooks.js'].toString();
