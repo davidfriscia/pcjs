@@ -1,4 +1,4 @@
-/* Compiled into the existing engine hook closure for the non-release harness only. */
+/* Compiled into the pinned engine hook closure. */
 const constructorRegistry = {
     'bus': p => p['addressBits'],
     'cpu': (p, id) => new CPUx86({ 'id': id, 'model': p['model'], 'cycles': p['hz'], 'autoStart': false }),
@@ -14,7 +14,8 @@ const constructorRegistry = {
         const canvas = /** @type {HTMLCanvasElement} */ (document.createElement('canvas'));
         canvas.width = p['screenWidth'];
         canvas.height = p['screenHeight'];
-        // The harness sends scancodes and does not expose fullscreen or pointer lock.
+        // ABI 3 renders here, but only the adapter can submit host input.
+        if (plan.ownsBuffers) canvas.inert = true;
         Object.defineProperty(canvas, 'requestPointerLock', { value: null });
         const listen = canvas.addEventListener.bind(canvas);
         Object.defineProperty(canvas, 'addEventListener', { value: (name, listener, options) => listen(name, listener,
@@ -57,7 +58,7 @@ function genericKey(sequence) {
     return null;
 }
 
-async function initializeConstruction(request) {
+async function initializeConstruction(request, ownsBuffers = false) {
     if (genericDispose) throw failure('instance-in-use', 'Only one construction may be active per document.');
     genericDispose = dispose;
     let namespace = '', timeout, rejectReadiness, fdcPart, entries, mouse, mouseSerial, compaqRAM, speaker, executing = false;
@@ -65,13 +66,16 @@ async function initializeConstruction(request) {
     const listeners = new AbortController();
     const held = new Map();
     function release() {
-        if (held.size && cpu?.flags.running) floppyHooks['scan']([...held.values()].reverse().flat(), 0);
-        if (mouse?.isActive()) {
-            mouse.clickMouse(Mouse.BUTTON.LEFT, false);
-            mouse.clickMouse(Mouse.BUTTON.RIGHT, false);
+        try {
+            if (held.size && cpu?.flags.running) floppyHooks['scan']([...held.values()].reverse().flat(), 0);
+            if (mouse?.isActive()) {
+                mouse.clickMouse(Mouse.BUTTON.LEFT, false);
+                mouse.clickMouse(Mouse.BUTTON.RIGHT, false);
+            }
+        } finally {
+            held.clear();
+            releaseKeys();
         }
-        held.clear();
-        releaseKeys();
     }
     async function dispose() {
         if (genericDispose !== dispose) return;
@@ -80,15 +84,19 @@ async function initializeConstruction(request) {
             listeners.abort();
             if (rejectReadiness) rejectReadiness(failure('device-readiness', 'Construction was cancelled.'));
             if (namespace) {
-                if (cpu) {
-                    // Stop even if power-down later fails.
-                    if (cpu.flags.running) cpu.stopCPU();
-                    cpu.scheduleRunCPU = function() {};
-                    if (cpu.idRunTimeout > 0) clearTimeout(cpu.idRunTimeout);
-                    cpu.idRunTimeout = 0;
+                try {
+                    if (ownsBuffers) release();
+                } finally {
+                    if (cpu) {
+                        // Stop even if input release or power-down fails.
+                        if (cpu.flags.running) cpu.stopCPU();
+                        cpu.scheduleRunCPU = function() {};
+                        if (cpu.idRunTimeout > 0) clearTimeout(cpu.idRunTimeout);
+                        cpu.idRunTimeout = 0;
+                    }
+                    if (!ownsBuffers) release();
+                    if (cmp?.flags.powered) cmp.powerOff(false, true);
                 }
-                release();
-                if (cmp?.flags.powered) cmp.powerOff(false, true);
             }
         } finally {
             const audio = speaker?.contextAudio;
@@ -123,12 +131,14 @@ async function initializeConstruction(request) {
         result['displays'] = displays.map(({ part, device }) => displayState(part, device));
         result['leds'] = cpu.model >= X86.MODEL_80286 ? floppyHooks['screen']()?.['leds'] ?? null : null;
         result['cmos'] = cmosReport();
+        if (ownsBuffers) result['mouseActive'] = !!(cpu.flags.running && mouse?.isActive());
         return result;
     }
     function displayState(part, device) {
         return { 'id': part['id'], 'adapter': device.nCard, 'monitor': device.nMonitorType ?? null,
             'mode': device.nMode ?? null, 'address': device.addrBuffer, 'apertureBytes': device.sizeBuffer,
-            'width': device.canvasBuffer?.width ?? 0, 'height': device.canvasBuffer?.height ?? 0 };
+            'width': device.canvasBuffer?.width ?? 0, 'height': device.canvasBuffer?.height ?? 0,
+            ...(ownsBuffers && { 'presentationWidth': device.canvasScreen.width, 'presentationHeight': device.canvasScreen.height }) };
     }
     function selectDisplay(id) {
         if (id === null && displays.length === 1) return displays[0];
@@ -188,7 +198,7 @@ async function initializeConstruction(request) {
         case 'status': return nativeStatus();
         case 'display': {
             const { part, device } = selectDisplay(payload);
-            return { ...displayState(part, device), 'canvas': device.canvasBuffer,
+            return { ...displayState(part, device), 'canvas': ownsBuffers ? device.canvasScreen : device.canvasBuffer,
                 'leds': floppyHooks['screen']()?.['leds'] ?? null };
         }
         case 'releaseAll':
@@ -197,6 +207,9 @@ async function initializeConstruction(request) {
         case 'start':
             try {
                 operate('start');
+                // Native Computer logs a component's power exception and can still start the CPU.
+                if (ownsBuffers && Component.getComponents(`${namespace}.`).some(device => !device.flags.initDone))
+                    throw failure('bus-initialization', 'A native component did not complete power-on.');
                 if (!cpu.flags.running) throw failure('bus-initialization', 'Native CPU did not start.');
                 if (mouse && mouse.componentDevice !== mouseSerial)
                     throw failure('bus-initialization', 'Native serial mouse did not bind to its declared adapter.');
@@ -219,7 +232,7 @@ async function initializeConstruction(request) {
             }
             return nativeStatus();
         case 'reset':
-            if (floppyBusy() || status()['busy'] || aborted)
+            if (floppyBusy() || status()['busy'] || aborted || (ownsBuffers && floppyDrives().some(row => row?.['uncertain'])))
                 throw failure('media-busy', 'Reset would interrupt a disk command or discard an aborted write.');
             if (state !== 'running' && state !== 'paused') throw failure('invalid-state', 'Construction is not powered.');
             release();
@@ -235,11 +248,11 @@ async function initializeConstruction(request) {
         case 'mouse': {
             if (!mouse?.isActive()) throw failure('invalid-state', 'The guest serial mouse is not active.');
             if (!Array.isArray(payload) || payload.length !== 3 || ![...payload].every(Number.isInteger) ||
-                Math.abs(payload[0]) > 127 || Math.abs(payload[1]) > 127 || payload[2] < 0 || payload[2] > 3)
+                Math.abs(payload[0]) > mouseDelta || Math.abs(payload[1]) > mouseDelta || payload[2] < 0 || payload[2] > mouseButtons)
                 throw failure('invalid-input', 'Expected bounded relative mouse movement and two button bits.');
             // Leave room for one motion packet, two button changes and their releases.
             if (mouseSerial.getReceiveCount() > mouseQueueBytes - 15 ||
-                Math.abs(mouse.xDelta + payload[0]) > 127 || Math.abs(mouse.yDelta + payload[1]) > 127)
+                Math.abs(mouse.xDelta + payload[0]) > mouseDelta || Math.abs(mouse.yDelta + payload[1]) > mouseDelta)
                 throw failure('input-backpressure', 'The guest serial mouse is not draining input.');
             mouse.clickMouse(Mouse.BUTTON.LEFT, !!(payload[2] & 1));
             mouse.clickMouse(Mouse.BUTTON.RIGHT, !!(payload[2] & 2));
@@ -252,6 +265,8 @@ async function initializeConstruction(request) {
             const [id, up] = key;
             let reserve = up?.length ?? 0;
             for (const [heldId, sequence] of held) if (heldId !== id) reserve += sequence.length;
+            if (ownsBuffers && (!kbd.abBuffer || kbd.abBuffer.length + payload.length + reserve > Keyboardx86.LIMIT.MAX_SCANCODES))
+                throw failure('input-backpressure', 'The guest keyboard is not draining input.');
             floppyHooks['scan'](payload, reserve);
             if (id !== null) {
                 if (up) held.set(id, up);
@@ -265,21 +280,31 @@ async function initializeConstruction(request) {
             if (index < 0 || !payload || !own(payload, 'medium'))
                 throw constructionError('media', 'media-geometry', 'Unknown exchange slot or missing selection.');
             if (floppyBusy()) throw failure('media-busy', 'Floppy exchange requires an idle controller.');
-            const replacement = prepareFloppy(fdcPart, index, payload['medium']);
+            const replacement = prepareFloppy(fdcPart, index, payload['medium'], ownsBuffers ? { seen: new Set(), total: 0 } : undefined);
+            if (ownsBuffers) {
+                const selections = floppyDrives();
+                if (replacement && selections.some((row, position) => position !== index && row?.['id'] === replacement['id']))
+                    throw constructionError('media', 'media-geometry', 'The floppy identity is already mounted.');
+                if (selections[index]?.['uncertain'])
+                    throw failure('capture-unstable', 'The outgoing floppy has an interrupted write.');
+            }
             try {
                 const exports = floppyHooks['exchange'](index, replacement, replacement?.['chs']);
                 return { ...nativeStatus(), 'exports': exports };
+            } catch (error) {
+                if (ownsBuffers) throw failure('capture-unstable', 'The floppy exchange could not preserve a stable outgoing image.');
+                throw error;
             } finally {
                 pruneInactiveDisks();
             }
         }
         case 'screenshot': {
             const { part, device } = selectDisplay(payload);
-            const canvas = device.canvasBuffer;
+            const canvas = ownsBuffers ? device.canvasScreen : device.canvasBuffer;
             if (!canvas?.width || !canvas.height) throw failure('display-unavailable', 'No guest framebuffer is available.');
             const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
             ensure();
-            if (!png || png.size > 8388608) throw failure('display-unavailable', 'PNG encoding failed or exceeded the size limit.');
+            if (!png || png.size > screenshotBytes) throw failure('display-unavailable', 'PNG encoding failed or exceeded the size limit.');
             return { ...nativeStatus(), 'display': part['id'], 'png': png };
         }
         case 'capture': {
@@ -288,6 +313,8 @@ async function initializeConstruction(request) {
             if (floppyBusy() || status()['busy']) return nativeStatus();
             if (aborted) throw failure('capture-unstable', 'An incomplete hard disk write was aborted; stable capture refused.');
             const before = generation;
+            const mounted = ownsBuffers ? fdc.aDrives.slice(0, bayCount).map(drive =>
+                [drive.disk, floppyMeta.get(drive.disk)?.generation]) : [];
             let hard, exports;
             try {
                 hard = capture();
@@ -298,7 +325,8 @@ async function initializeConstruction(request) {
                 error.cause = cause;
                 throw error;
             }
-            if (before !== generation || cpu.flags.running || floppyBusy())
+            if (before !== generation || cpu.flags.running || floppyBusy() || mounted.some(([disk, writes], index) =>
+                disk !== fdc.aDrives[index].disk || writes !== floppyMeta.get(disk)?.generation))
                 throw failure('capture-unstable', 'Media changed during capture.');
             await dispose();
             return { 'state': 'disposed', 'exports': exports, ...(hard['image'] && { 'image': hard['image'] }) };
@@ -322,7 +350,7 @@ async function initializeConstruction(request) {
         }
     }
     try {
-        const plan = await prepareConstruction(request, listeners.signal);
+        const plan = await (ownsBuffers ? prepareTransferredConstruction : prepareConstruction)(request, listeners.signal);
         if (genericDispose !== dispose) throw failure('device-readiness', 'Construction was cancelled.');
         const parts = plan.definition['components'];
         const find = type => parts.find(p => p['type'] === type);
@@ -331,6 +359,7 @@ async function initializeConstruction(request) {
         const busPart = find('bus');
         plan.floppyTypes = fdcPart['slots'].map(s => s['capacityKiB']);
         plan.listeners = listeners;
+        plan.ownsBuffers = ownsBuffers;
         const hardSelection = plan.hardDisks[0] ?? null;
         geometry = hardSelection?.chs ?? null;
         // Equal-length random prefixes cannot collide with Component.destroyMachine's prefix lookup.
@@ -449,7 +478,7 @@ async function initializeConstruction(request) {
         pending = false;
         await new Promise((resolve, reject) => {
             rejectReadiness = reject;
-            timeout = setTimeout(() => reject(failure('device-readiness', 'PCx86 components did not become ready.')), 10000);
+            timeout = setTimeout(() => reject(failure('device-readiness', 'PCx86 components did not become ready.')), nativeReadinessMs);
             cmp.wait(() => resolve(undefined));
         });
         clearTimeout(timeout);
@@ -477,13 +506,14 @@ async function initializeConstruction(request) {
             'hardDisk': hardTopology, 'operations': [...operations, ...(mouse ? ['mouse'] : [])],
         };
         state = 'ready';
-        return { 'effective': structuredClone(effective), 'command': command };
+        return { 'effective': ownsBuffers ? effective : structuredClone(effective), 'command': command, 'release': release };
     } catch (error) {
         await dispose();
         throw error;
     }
 }
 
+/* Development harness exports. */
 delete window['emuCatPCx86'];
 window.addEventListener('pagehide', () => {
     genericDispose?.().catch(() => console.error('Native construction disposal failed.'));

@@ -1,5 +1,8 @@
 # Proposed PCx86 bridge / EmuCat adapter ABI 3
 
+**Historical B3 proposal.** For the implemented integration-preview protocol and changes
+since this proposal, use the [final ABI 3 wire specification](../abi3/wire.md).
+
 **Review proposal only.** The harness has no MessagePort listener. Do not advertise or accept this
 protocol in production before PCjs and EmuCat agree on the artifact, the adapter and the profile.
 The [B3 profile](b3-capability-matrix.md) describes the unpackaged harness, not an ABI 3 release.

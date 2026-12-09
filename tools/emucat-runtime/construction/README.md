@@ -7,7 +7,9 @@ production archive member, runtime origin, or release pin is changed.
 - [B4 parity and data-driven variant](b4-parity.md)
 - [B3 runtime capability matrix](b3-capability-matrix.md)
 - [B3 inventory coverage](b3-inventory-coverage.md)
-- [Proposed ABI 3 wire protocol](abi-proposal.md) and [EmuCat handoff](b3-emucat-handoff.md)
+- [Historical ABI 3 proposal](abi-proposal.md) and [B3 EmuCat handoff](b3-emucat-handoff.md)
+- [Implemented ABI 3 wire protocol](../abi3/wire.md), [verification](../abi3/verification.md)
+  and [B4.2 EmuCat handoff](../abi3/handoff.md)
 - [B3 completion report](b3-completion-report.md)
 - Historical B2 [completion and verification](completion-report.md) and [handoff backlog](extended-capabilities.md)
 

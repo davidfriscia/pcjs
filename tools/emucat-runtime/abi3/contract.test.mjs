@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { prepareTransferredConstruction, productionProfile } from '../construction/prepare.mjs';
+import { fixture, floppyMedium, requestFor } from '../construction/test-data.mjs';
+import { sha256 } from '../package-runtime.mjs';
+import { manifestSchema, profileSchema, protocolSchema, wire } from './contract.mjs';
+import { canonicalProfile, digestProfile } from './package.mjs';
+import { matchWire } from './validate.mjs';
+import { verifyDirectory } from './verify.mjs';
+
+const read = name => readFile(new URL(name, import.meta.url), 'utf8').then(JSON.parse);
+const preview = process.env.PCJS_ABI3_TEST_DIR;
+
+test('published schemas follow the live dispatcher and native capabilities', async () => {
+  assert.deepEqual(await read('protocol.schema.json'), protocolSchema());
+  assert.deepEqual(await read('profile.schema.json'), profileSchema());
+  assert.deepEqual(await read('manifest.schema.json'), manifestSchema());
+  const profile = productionProfile();
+  assert.deepEqual(Object.keys(wire.commands).sort(),
+    ['initialize', ...profile.operations, ...Object.keys(profile.conditionalOperations)].sort());
+  assert.equal(wire.deadlines.nativeReadiness, profile.budgets.nativeReadinessMs);
+  assert.deepEqual(profile.budgets.fontBytesPerUse, [2048, 8192]);
+  assert.deepEqual(profile.parameters.hardDisk.shapes.COMPAQ[35], [966, 8, 34, 512]);
+});
+
+test('profile canonicalization sorts numeric keys lexically and omits only its own sha256', () => {
+  const c = { sha256: 'removed', z: [{ sha256: 'retained', b: 1, a: 0 }, 'x'], a: { 2: 3, 10: 4 } };
+  const expected = '{"a":{"10":4,"2":3},"z":[{"a":0,"b":1,"sha256":"retained"},"x"]}';
+  assert.equal(canonicalProfile(c), expected);
+  assert.equal(digestProfile().sha256, sha256(canonicalProfile(digestProfile())));
+  c.z.reverse();
+  assert.notEqual(canonicalProfile(c), expected);
+});
+
+test('adapter fixtures materialize the exact v1 request and pin the same profile', async () => {
+  const vectors = await read('fixtures.json');
+  assert(matchWire(wire.envelopes.connect, vectors.pairing));
+  assert(matchWire(wire.envelopes.ready, vectors.ready));
+  assert.equal(vectors.pairing.profileSha256, digestProfile().sha256);
+  assert.equal(canonicalProfile(vectors.canonicalTestVector.profile), vectors.canonicalTestVector.canonical);
+  assert.equal(sha256(vectors.canonicalTestVector.canonical), vectors.canonicalTestVector.sha256);
+  assert(matchWire(wire.envelopes.request, vectors.transportStatusRequest));
+  assert(matchWire(wire.commands.status.result, vectors.transportStatusReply.result));
+  assert(matchWire(wire.error, vectors.busyCaptureReply.error));
+  assert(matchWire(wire.commands.capture.result, vectors.emptyCaptureReply.result));
+  for (const [name, value] of Object.entries(vectors.postInitializePayloads)) assert(matchWire(wire.commands[name].payload, value));
+  const { definitionFixture, definitionDigest, media, firmware } = vectors.initializeExample;
+  const definition = await read(definitionFixture);
+  assert.equal(definition.digest, definitionDigest);
+  const assets = firmware.map(({ bufferFixture, ...asset }) => {
+    const bytes = new Uint8Array(asset.decoded.bytes);
+    if (bufferFixture === 'reset-loop') bytes.set([0xeb, 0xfe], bytes.length - 16);
+    else assert.equal(bufferFixture, 'zero');
+    return { ...asset, buffer: bytes.buffer };
+  });
+  const request = { definition, firmware: assets, media };
+  assert(matchWire(wire.commands.initialize.payload, request));
+  await prepareTransferredConstruction(request);
+});
+
+test('wire shape rejects invalid binary and mixed success/error responses', () => {
+  const shape = wire.commands.screenshot.result;
+  assert(matchWire(shape, { display: 'video', png: new Blob(['PNG'], { type: 'image/png' }) }));
+  assert(!matchWire(shape, { display: 'video', png: new Blob(['PNG'], { type: 'text/plain' }) }));
+  assert(!matchWire(shape, { display: 'video', png: new Blob([], { type: 'image/png' }) }));
+  assert(!matchWire(wire.envelopes.success, { id: 1, session: '0'.repeat(32), ok: true, result: {}, error: {} }));
+  assert(!matchWire(wire.commands.scan.payload, [0xe0, 0x1d, 0xe0]));
+  assert(!matchWire(wire.commands.mouse.payload, { dx: 100, dy: 0, buttons: 4 }));
+});
+
+test('private input rejects aliases across media descriptors; preserves receiver-owned buffers', async () => {
+  const definition = fixture('ibm-pc-5150');
+  const request = requestFor(definition);
+  request.media.floppies = ['A', 'B'].map(slot => floppyMedium(definition, slot));
+  const plan = await prepareTransferredConstruction(request);
+  assert.equal(plan.buffers.get(request.firmware[0].use), request.firmware[0].buffer);
+  assert.equal(plan.floppies[0].bytes, request.media.floppies[0].bytes);
+  request.media.floppies[1].bytes = request.media.floppies[0].bytes;
+  await assert.rejects(prepareTransferredConstruction(request), { code: 'media-geometry' });
+  const buffer = request.firmware[0].buffer;
+  structuredClone(buffer, { transfer: [buffer] });
+  await assert.rejects(prepareTransferredConstruction(request), { code: 'asset-integrity' });
+});
+
+test('preview archive exactly matches the allowlist and authenticated extraction', {
+  skip: !preview && 'Set PCJS_ABI3_TEST_DIR to the packaged ABI 3 integration preview',
+}, async () => {
+  const manifest = JSON.parse(await readFile(join(preview, 'manifest.json'), 'utf8'));
+  const archive = await readFile(join(preview, `${manifest.release}.tar`));
+  await assert.rejects(verifyDirectory(preview, '0'.repeat(64), archive.length));
+  assert.deepEqual(await verifyDirectory(preview, sha256(archive), archive.length), manifest);
+  const engine = await readFile(join(preview, 'pcx86.js'), 'utf8');
+  assert.doesNotMatch(engine, /emuCatPCx86|sourceMappingURL=|new Function\s*\(|\beval\s*\(/);
+});

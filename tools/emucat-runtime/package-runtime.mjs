@@ -59,9 +59,13 @@ export function validateManifest(manifest, files) {
 
 export function pack(manifest, files) {
   validateManifest(manifest, files);
+  return normalizedTar(manifest, files, packageFiles);
+}
+
+export function normalizedTar(manifest, files, names) {
   const contents = { ...files, 'manifest.json': Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`) };
   const blocks = [];
-  for (const name of packageFiles) {
+  for (const name of names) {
     const bytes = contents[name], header = Buffer.alloc(512);
     const octal = (value, offset, length) => header.write(value.toString(8).padStart(length - 1, '0'), offset, length - 1, 'ascii');
     header.write(name, 0, 'ascii');
