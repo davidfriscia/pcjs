@@ -66,13 +66,16 @@ async function initializeConstruction(request, ownsBuffers = false) {
     const listeners = new AbortController();
     const held = new Map();
     function release() {
-        if (held.size && cpu?.flags.running) floppyHooks['scan']([...held.values()].reverse().flat(), 0);
-        if (mouse?.isActive()) {
-            mouse.clickMouse(Mouse.BUTTON.LEFT, false);
-            mouse.clickMouse(Mouse.BUTTON.RIGHT, false);
+        try {
+            if (held.size && cpu?.flags.running) floppyHooks['scan']([...held.values()].reverse().flat(), 0);
+            if (mouse?.isActive()) {
+                mouse.clickMouse(Mouse.BUTTON.LEFT, false);
+                mouse.clickMouse(Mouse.BUTTON.RIGHT, false);
+            }
+        } finally {
+            held.clear();
+            releaseKeys();
         }
-        held.clear();
-        releaseKeys();
     }
     async function dispose() {
         if (genericDispose !== dispose) return;
@@ -81,16 +84,19 @@ async function initializeConstruction(request, ownsBuffers = false) {
             listeners.abort();
             if (rejectReadiness) rejectReadiness(failure('device-readiness', 'Construction was cancelled.'));
             if (namespace) {
-                if (ownsBuffers) release();
-                if (cpu) {
-                    // Stop even if power-down later fails.
-                    if (cpu.flags.running) cpu.stopCPU();
-                    cpu.scheduleRunCPU = function() {};
-                    if (cpu.idRunTimeout > 0) clearTimeout(cpu.idRunTimeout);
-                    cpu.idRunTimeout = 0;
+                try {
+                    if (ownsBuffers) release();
+                } finally {
+                    if (cpu) {
+                        // Stop even if input release or power-down fails.
+                        if (cpu.flags.running) cpu.stopCPU();
+                        cpu.scheduleRunCPU = function() {};
+                        if (cpu.idRunTimeout > 0) clearTimeout(cpu.idRunTimeout);
+                        cpu.idRunTimeout = 0;
+                    }
+                    if (!ownsBuffers) release();
+                    if (cmp?.flags.powered) cmp.powerOff(false, true);
                 }
-                if (!ownsBuffers) release();
-                if (cmp?.flags.powered) cmp.powerOff(false, true);
             }
         } finally {
             const audio = speaker?.contextAudio;
@@ -222,7 +228,7 @@ async function initializeConstruction(request, ownsBuffers = false) {
             }
             return nativeStatus();
         case 'reset':
-            if (floppyBusy() || status()['busy'] || aborted)
+            if (floppyBusy() || status()['busy'] || aborted || (ownsBuffers && floppyDrives().some(row => row?.['uncertain'])))
                 throw failure('media-busy', 'Reset would interrupt a disk command or discard an aborted write.');
             if (state !== 'running' && state !== 'paused') throw failure('invalid-state', 'Construction is not powered.');
             release();
@@ -303,6 +309,8 @@ async function initializeConstruction(request, ownsBuffers = false) {
             if (floppyBusy() || status()['busy']) return nativeStatus();
             if (aborted) throw failure('capture-unstable', 'An incomplete hard disk write was aborted; stable capture refused.');
             const before = generation;
+            const mounted = ownsBuffers ? fdc.aDrives.slice(0, bayCount).map(drive =>
+                [drive.disk, floppyMeta.get(drive.disk)?.generation]) : [];
             let hard, exports;
             try {
                 hard = capture();
@@ -313,7 +321,8 @@ async function initializeConstruction(request, ownsBuffers = false) {
                 error.cause = cause;
                 throw error;
             }
-            if (before !== generation || cpu.flags.running || floppyBusy())
+            if (before !== generation || cpu.flags.running || floppyBusy() || mounted.some(([disk, writes], index) =>
+                disk !== fdc.aDrives[index].disk || writes !== floppyMeta.get(disk)?.generation))
                 throw failure('capture-unstable', 'Media changed during capture.');
             await dispose();
             return { 'state': 'disposed', 'exports': exports, ...(hard['image'] && { 'image': hard['image'] }) };
@@ -337,7 +346,7 @@ async function initializeConstruction(request, ownsBuffers = false) {
         }
     }
     try {
-        const plan = await prepareConstruction(request, listeners.signal, ownsBuffers);
+        const plan = await (ownsBuffers ? prepareTransferredConstruction : prepareConstruction)(request, listeners.signal);
         if (genericDispose !== dispose) throw failure('device-readiness', 'Construction was cancelled.');
         const parts = plan.definition['components'];
         const find = type => parts.find(p => p['type'] === type);

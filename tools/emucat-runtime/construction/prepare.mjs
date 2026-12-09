@@ -312,7 +312,15 @@ function prepareMedia(definition, input, transfer = undefined) {
   return { floppies, hardDisks };
 }
 
-export async function prepareConstruction(input, signal = undefined, ownsBuffers = false) {
+export function prepareConstruction(input, signal = undefined) {
+  return prepare(input, signal, false);
+}
+
+export function prepareTransferredConstruction(input, signal = undefined) {
+  return prepare(input, signal, true);
+}
+
+async function prepare(input, signal, ownsBuffers) {
   const request = dataRecord(input, ['definition', 'firmware', 'media']);
   if (!request) throw constructionError('structure', 'invalid_field', 'Invalid construction request envelope.');
   const definition = await verifyDefinition(request['definition']);

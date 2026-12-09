@@ -50,7 +50,7 @@ const effective = obj({
   components: list(obj({ id: component, type: one('bus', 'cpu', 'chipset', 'ram', 'rom', 'video', 'keyboard',
     'fdc', 'hdc', 'serial', 'parallel', 'mouse') }), profile.budgets.components, 1),
   cpu: obj({ model: one(8086, 8088, 80188, 80286, 80386), hz: int(), running: one(false) }), busWidth: one(20, 24, 32),
-  chipset: obj({ id: component, model: one(...Object.keys(profile.parameters.chipsets)), nativeModel: int(),
+  chipset: obj({ id: component, model: one(...Object.keys(profile.parameters.chipsets)),
     monitor: one('none', 'color', 'mono', 'ega', 'vga'), sw1: nullable(text('^[01]{8}$', 8)),
     sw2: nullable(text('^[01]{8}$', 8)), speaker: bool, cmos }),
   memory: list(obj({ id: component, address: int(), bytes: int(1, profile.budgets.ramBytes), allocated: bool,

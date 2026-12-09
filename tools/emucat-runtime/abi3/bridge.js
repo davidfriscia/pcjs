@@ -72,7 +72,7 @@ function startProductionBridge(identity, wire) {
     return {
       'components': parts.map(part => ({ 'id': part['id'], 'type': part['type'] })),
       'cpu': native['cpu'], 'busWidth': native['busWidth'],
-      'chipset': { 'id': board['id'], 'model': board['model'], 'nativeModel': native['chipset']['model'],
+      'chipset': { 'id': board['id'], 'model': board['model'],
         'monitor': native['chipset']['monitor'], 'sw1': board['sw1'] ?? null, 'sw2': board['sw2'] ?? null,
         'speaker': native['chipset']['speaker'], 'cmos': native['chipset']['cmos'] },
       'memory': native['memory'].map((row, i) => ({ ...row, 'role': of('ram')[i]['role'], 'allocation': of('ram')[i]['allocation'] })),
@@ -235,11 +235,11 @@ function startProductionBridge(identity, wire) {
     } catch (error) {
       if (!port) return;
       if (performance.now() >= deadline) return expire();
-      const code = error?.['code'], category = error?.['category'];
-      const known = Object.hasOwn(wire['codes'], category) && wire['codes'][category].includes(code);
+      const code = error?.['code'];
+      const category = Object.keys(wire['codes']).find(key => wire['codes'][key].includes(code));
       const terminal = !!error?.['terminal'] || name === 'initialize' || name === 'start' || name === 'dispose' ||
-        (name === 'reset' && code !== 'media-busy') || code === 'bus-initialization' || !known;
-      errorReply(id, known ? fault(category, code, terminal) : fault('device', 'native-failure', terminal));
+        (name === 'reset' && code !== 'media-busy') || code === 'bus-initialization' || !category;
+      errorReply(id, category ? fault(category, code, terminal) : fault('device', 'native-failure', terminal));
     } finally {
       clearTimeout(timer);
       inFlight = false;
@@ -273,4 +273,7 @@ function startProductionBridge(identity, wire) {
   window.addEventListener('message', connect, { signal: listeners.signal });
   window.addEventListener('pagehide', retire, { signal: listeners.signal });
   window.addEventListener('blur', blur, { signal: listeners.signal });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) blur();
+  }, { signal: listeners.signal });
 }

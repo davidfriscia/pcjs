@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { prepareConstruction, productionProfile } from '../construction/prepare.mjs';
+import { prepareTransferredConstruction, productionProfile } from '../construction/prepare.mjs';
 import { fixture, floppyMedium, requestFor } from '../construction/test-data.mjs';
 import { sha256 } from '../package-runtime.mjs';
 import { manifestSchema, profileSchema, protocolSchema, wire } from './contract.mjs';
@@ -48,14 +48,14 @@ test('private input rejects aliases across media descriptors; preserves receiver
   const definition = fixture('ibm-pc-5150');
   const request = requestFor(definition);
   request.media.floppies = ['A', 'B'].map(slot => floppyMedium(definition, slot));
-  const plan = await prepareConstruction(request, undefined, true);
+  const plan = await prepareTransferredConstruction(request);
   assert.equal(plan.buffers.get(request.firmware[0].use), request.firmware[0].buffer);
   assert.equal(plan.floppies[0].bytes, request.media.floppies[0].bytes);
   request.media.floppies[1].bytes = request.media.floppies[0].bytes;
-  await assert.rejects(prepareConstruction(request, undefined, true), { code: 'media-geometry' });
+  await assert.rejects(prepareTransferredConstruction(request), { code: 'media-geometry' });
   const buffer = request.firmware[0].buffer;
   structuredClone(buffer, { transfer: [buffer] });
-  await assert.rejects(prepareConstruction(request, undefined, true), { code: 'asset-integrity' });
+  await assert.rejects(prepareTransferredConstruction(request), { code: 'asset-integrity' });
 });
 
 test('preview archive exactly matches the allowlist and authenticated extraction', {

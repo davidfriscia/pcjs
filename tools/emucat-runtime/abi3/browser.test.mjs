@@ -461,6 +461,129 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
     assert.equal(result.pressure, 'input-backpressure');
   });
 
+  await t.test('four physical floppy positions and changed outgoing RAW through exchange', async () => {
+    const definition = fixture('ibm-pc-5150');
+    const fdc = part(definition, 'fdc'), board = part(definition, 'chipset');
+    board.sw1 = board.sw1.slice(0, 6) + '00';
+    fdc.slots.push({ ...fdc.slots[0], id: 'C' }, { ...fdc.slots[0], id: 'D' });
+    const request = requestFor(rehash(definition));
+    request.media.floppies[3] = { ...floppyMedium(definition, 'D'), readOnly: false };
+    // Channel 2 writes one sector from DS:1000 to drive D; drain the seven-byte FDC result.
+    program(request, [0x31, 0xc0, 0x8e, 0xd8, 0xc6, 0x06, 0, 0x10, 0x42,
+      0xe6, 0x0c, 0xe6, 0x04, 0xb0, 0x10, 0xe6, 0x04, 0xb0, 0xff, 0xe6, 0x05, 0xb0, 1, 0xe6, 0x05,
+      0x30, 0xc0, 0xe6, 0x81, 0xb0, 0x4a, 0xe6, 0x0b, 0xb0, 2, 0xe6, 0x0a,
+      0xba, 0xf2, 3, 0xb0, 0x8f, 0xee, 0xba, 0xf5, 3,
+      ...[0x45, 3, 0, 0, 1, 2, 1, 0x2a, 0xff].flatMap(value => [0xb0, value, 0xee]),
+      0xba, 0xf4, 3, 0xec, 0x24, 0xc0, 0x3c, 0xc0, 0x75, 0xf9, 0x42, ...Array(7).fill(0xec), 0xeb, 0xfe]);
+    const result = await page.evaluate(async input => {
+      const vm = await window.newFrame();
+      await vm.connect();
+      const ready = await vm.initialize(input);
+      await vm.command('start');
+      for (let i = 0; i < 50; i++) {
+        const status = await vm.command('status');
+        if (status.floppies[3].changed && !status.busy) break;
+        await new Promise(resolve => setTimeout(resolve, 15));
+      }
+      const stopped = await vm.command('stop');
+      const { status, exports } = await vm.command('exchange', { controller: ready.effective.floppy.id, slot: 'D', medium: null });
+      await vm.command('dispose');
+      return { stopped, slots: status.floppies, exports: exports.map(({ bytes, ...row }) => ({ ...row, length: bytes.byteLength,
+        marker: new Uint8Array(bytes)[0] })) };
+    }, payload(request));
+    assert.equal(result.stopped.floppies[3].motor, true);
+    assert.equal(result.stopped.floppies[3].changed, true);
+    assert.deepEqual(result.slots.map(({ slot, selected }) => [slot, selected]), ['A', 'B', 'C', 'D'].map(slot => [slot, null]));
+    assert.deepEqual(result.exports, [{ controller: fdc.id, slot: 'D', id: 'synthetic-floppy-d', chs: [40, 2, 9, 512],
+      length: 368640, marker: 0x42 }]);
+  });
+
+  await t.test('dual display requires selection and switches visible canvases without reconstruction', async () => {
+    const definition = fixture('ibm-pc-5150'), display = part(definition, 'video');
+    const mono = { ...display, id: 'mono', model: 'mda', memoryBytes: 4096, font: { ...display.font, firmware: 'fw-mono' } };
+    definition.components.splice(definition.components.indexOf(display) + 1, 0, mono);
+    definition.firmware.push({ ...definition.firmware.find(row => row.id === display.font.firmware), id: 'fw-mono', consumer: 'mono' });
+    definition.capabilities = requiredCapabilities(definition.components);
+    await page.evaluate(async input => {
+      const vm = await window.newFrame();
+      await vm.connect();
+      await vm.initialize(input);
+    }, payload(requestFor(rehash(definition))));
+    const frame = page.frames().find(frame => frame.url().startsWith(runtime));
+    assert.equal(await frame.locator('#guest canvas').count(), 0);
+    const result = await page.evaluate(async ids => {
+      const vm = window.vm;
+      const started = await vm.command('start');
+      const ambiguous = await vm.send('display', { display: null });
+      const displays = [];
+      const png = [];
+      for (const display of ids) {
+        displays.push(await vm.command('display', { display }));
+        const shot = await vm.command('screenshot', { display });
+        png.push([shot.display, shot.png.type, shot.png.size]);
+      }
+      return { started, ambiguous, displays, png, active: (await vm.command('status')).activeDisplay };
+    }, [display.id, mono.id]);
+    assert.equal(result.started.activeDisplay, null);
+    assert.equal(result.ambiguous.error.code, 'invalid-input');
+    assert.deepEqual(result.displays.map(({ id, address }) => [id, address]), [[display.id, 0xb8000], ['mono', 0xb0000]]);
+    assert.equal(result.active, 'mono');
+    assert(result.png.every(([, type, length]) => type === 'image/png' && length > 0));
+    assert.equal(await frame.locator('#guest canvas').count(), 1);
+    await page.evaluate(() => window.vm.command('dispose'));
+  });
+
+  await t.test('partial native initialization is terminal; port closure removes live presentation', async () => {
+    await page.evaluate(async () => {
+      const vm = await window.newFrame();
+      await vm.connect();
+    });
+    let frame = page.frames().find(frame => frame.url().startsWith(runtime));
+    await frame.evaluate(() => { HTMLCanvasElement.prototype.getContext = () => null; });
+    const result = await page.evaluate(input => window.vm.initialize(input).catch(error => [error.code, error.terminal]), input);
+    assert.deepEqual(result, ['display-unavailable', true]);
+    assert.equal(await frame.locator('#guest canvas').count(), 0);
+    await page.evaluate(async input => {
+      const vm = await window.newFrame();
+      await vm.connect();
+      await vm.initialize(input);
+      await vm.command('start');
+    }, input);
+    frame = page.frames().find(frame => frame.url().startsWith(runtime));
+    await frame.locator('#guest canvas').waitFor();
+    await page.evaluate(() => window.vm.port.close());
+    await frame.locator('#guest canvas').waitFor({ state: 'detached' });
+  });
+
+  await t.test('host and runtime deadlines retire stale sessions and suppress late encodes', async () => {
+    await page.clock.install();
+    try {
+      await page.evaluate(() => window.newFrame().then(() => undefined));
+      await page.clock.fastForward(10_010);
+      assert.equal(await page.evaluate(() => window.vm.connect({ wait: 150 })), null);
+      await page.evaluate(async input => {
+        const vm = await window.newFrame();
+        await vm.connect();
+        await vm.initialize(input);
+        await vm.command('start');
+        await vm.command('stop');
+      }, input);
+      const frame = page.frames().find(frame => frame.url().startsWith(runtime));
+      await frame.evaluate(() => { HTMLCanvasElement.prototype.toBlob = callback => { window.finishPng = callback; }; });
+      await page.evaluate(() => { window.timed = window.vm.send('screenshot', { display: null }, { ms: 60_000 }); });
+      await frame.waitForFunction(() => typeof window.finishPng === 'function');
+      await page.clock.fastForward(30_010);
+      const reply = await page.evaluate(() => window.timed);
+      assert.equal(reply.error.code, 'timeout');
+      assert.equal(reply.error.terminal, true);
+      await frame.evaluate(() => window.finishPng(new Blob(['late'], { type: 'image/png' })));
+      assert.equal(await page.evaluate(() => window.vm.send('status', null, { ms: 150 })), null);
+      assert.equal(await frame.locator('#guest canvas').count(), 0);
+    } finally {
+      await page.clock.resume();
+    }
+  });
+
   const inventory = inventoryFile && JSON.parse(await readFile(inventoryFile, 'utf8'));
   const baseline = JSON.parse(await readFile(new URL('../construction/b3-inventory-coverage.json', import.meta.url), 'utf8'));
   const report = [];
