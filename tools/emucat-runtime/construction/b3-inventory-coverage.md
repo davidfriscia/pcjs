@@ -116,5 +116,5 @@ runtime and the TAP from the [completion report](b3-completion-report.md):
 cd "$PCJS/tools/emucat-runtime/construction"
 node measure-coverage.mjs "$EVIDENCE/b1-full.json" \
   "$EMUCAT/docs/browser-emulation/b4-r1/inventory-results.json" \
-  "$EVIDENCE/b2-coverage.json" "$EVIDENCE/b3-tests.tap"
+  "$EVIDENCE/b2-coverage.json" "$EVIDENCE/b3-tests-commit.tap"
 ```
