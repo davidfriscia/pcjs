@@ -207,6 +207,9 @@ async function initializeConstruction(request, ownsBuffers = false) {
         case 'start':
             try {
                 operate('start');
+                // Native Computer logs a component's power exception and can still start the CPU.
+                if (ownsBuffers && Component.getComponents(`${namespace}.`).some(device => !device.flags.initDone))
+                    throw failure('bus-initialization', 'A native component did not complete power-on.');
                 if (!cpu.flags.running) throw failure('bus-initialization', 'Native CPU did not start.');
                 if (mouse && mouse.componentDevice !== mouseSerial)
                     throw failure('bus-initialization', 'Native serial mouse did not bind to its declared adapter.');

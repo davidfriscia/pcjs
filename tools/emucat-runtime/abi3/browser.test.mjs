@@ -86,6 +86,7 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
   const requests = [];
   const app = await serve((req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Origin-Agent-Cluster', '?1');
     res.end('<!doctype html><title>ABI 3 test adapter</title>');
   }, t.after.bind(t));
   const runtime = await serve((req, res) => {
@@ -94,6 +95,7 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
       `frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors ${app}`);
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Origin-Agent-Cluster', '?1');
     const name = req.url.slice(1);
     if (!files.has(name)) return res.writeHead(404).end();
     res.setHeader('Content-Type', { 'runtime.html': 'text/html', 'runtime.css': 'text/css',
@@ -154,7 +156,7 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
           return response;
         },
         async command(command, value = null, options) {
-          const message = await vm.send(command, value, options);
+          const message = await vm.send(command, value, { ms: 30_000, ...options });
           if (!message || message.id !== id || message.session !== session || typeof message.ok !== 'boolean')
             throw Error(`Invalid or late response for ${command}`);
           if (!message.ok) throw Object.assign(Error(message.error.message), message.error);
@@ -632,8 +634,62 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
     await frame.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
     await frame.locator('#guest canvas').waitFor({ state: 'detached', timeout: 3_000 });
     assert.equal(await page.evaluate(() => window.vm.send('status', null, { ms: 150 })), null);
-    await page.evaluate(() => window.vm.close());
-    assert.equal(page.frames().some(frame => frame.url() === activeURL), false);
+    await Promise.all([
+      page.waitForEvent('framedetached', { predicate: detached => detached === frame, timeout: 3_000 }),
+      page.evaluate(() => window.vm.close()),
+    ]);
+  });
+
+  await t.test('native power failure is terminal and drops the presentation', async () => {
+    const activeURL = await page.evaluate(async input => {
+      const vm = await window.newFrame();
+      await vm.connect();
+      await vm.initialize(input);
+      return vm.iframe.src;
+    }, input);
+    const frame = page.frames().find(frame => frame.url() === activeURL);
+    await frame.evaluate(() => {
+      CanvasRenderingContext2D.prototype.createImageData = () => {
+        window.nativePowerFault = true;
+        throw new DOMException('Synthetic framebuffer allocation failure', 'QuotaExceededError');
+      };
+    });
+    const reply = await page.evaluate(() => window.vm.send('start'));
+    assert.equal(await frame.evaluate(() => window.nativePowerFault), true);
+    assert.equal(reply?.error?.category, 'device');
+    assert.equal(reply.error.code, 'bus-initialization');
+    assert.equal(reply.error.terminal, true);
+    assert.equal(JSON.stringify(reply).includes('Synthetic framebuffer'), false);
+    await frame.locator('#guest canvas').waitFor({ state: 'detached', timeout: 3_000 });
+    assert.equal(await page.evaluate(() => window.vm.send('status', null, { ms: 150 })), null);
+  });
+
+  await t.test('a port deserialization failure retires the live frame', async () => {
+    const activeURL = await page.evaluate(async () => {
+      const vm = await window.newFrame();
+      return vm.iframe.src;
+    });
+    const frame = page.frames().find(frame => frame.url() === activeURL);
+    await frame.evaluate(() => {
+      const add = MessagePort.prototype.addEventListener;
+      MessagePort.prototype.addEventListener = function(name, ...args) {
+        if (name === 'messageerror') add.call(this, name, event => { window.portDeserializationFault = event.isTrusted; }, { once: true });
+        return add.call(this, name, ...args);
+      };
+    });
+    await page.evaluate(async input => {
+      await window.vm.connect();
+      await window.vm.initialize(input);
+    }, input);
+    await frame.locator('#guest canvas').waitFor({ state: 'attached', timeout: 3_000 });
+    // Wasm modules can be cloned within an agent cluster, but not across these origins.
+    await page.evaluate(() => {
+      const module = new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0));
+      window.vm.port.postMessage(module);
+    });
+    await frame.locator('#guest canvas').waitFor({ state: 'detached', timeout: 3_000 });
+    assert.equal(await frame.evaluate(() => window.portDeserializationFault), true);
+    assert.equal(await page.evaluate(() => window.vm.send('status', null, { ms: 150 })), null);
   });
 
   await t.test('host and runtime deadlines retire stale sessions and suppress late encodes', async () => {
