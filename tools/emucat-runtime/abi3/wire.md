@@ -26,6 +26,8 @@ canonical JSON, excluding **only** its own top-level `sha256`. Recursively sort 
 order (including numeric-looking keys), preserve all array order, and emit JSON literals without
 extra whitespace, BOM or newline. The profile contains printable ASCII and safe integers. The
 digest is not a signature; trust is rooted in a pin obtained outside the runtime document.
+The profile schema recognizes the exact original and B5c.2 parameter sets under version 1.
+Always pair with the digest belonging to the selected archive; the two profiles are not interchangeable.
 
 1. Create a fresh sandboxed document at the exact pinned runtime URL. Set `referrerPolicy="origin"`,
    `sandbox="allow-scripts allow-same-origin"`, and `tabIndex=-1`. Include a fragment with exactly two
@@ -129,6 +131,13 @@ Check the physical slot, controller, exact table/type/shape and byte count; equa
 equal geometry. A contradictory embedded PCjs geometry header is refused. IDs are opaque
 authorization identities, not paths. Do not mount the same floppy ID in multiple positions.
 The adapter authenticates media under its application policy; shape alone is not authorization.
+
+Floppy selection `capacityKiB` is the medium's size, not the nominal drive capacity reported
+in the definition or effective topology. For the PCx86 FDC, B5c.2 `parameters.floppy.driveMediaKiB`
+lists the admissible media for each nominal drive: 360 accepts 360; 1200 accepts 360, 720 and 1200;
+1440 accepts 360, 720, 1200 and 1440. A 720 KiB medium must be exactly `[80,2,9,512]` with
+737,280 bytes. The same checks apply to initialization and exchange. Older profiles without the map
+only accepted the listed 360, 1200 and 1440 KiB media at or below the nominal drive capacity.
 
 Send one unique fixed `ArrayBuffer` for each binary field and include it once in the transfer list.
 Keep separate private volatile copies on the parent. Posted buffers are detached on the sender;

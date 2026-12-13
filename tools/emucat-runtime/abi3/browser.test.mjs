@@ -33,14 +33,34 @@ function program(request, bytes) {
   bios.decoded.sha256 = bios.originalSha256 = sha(rom);
 }
 
-function writeFloppySector(drive, dor) {
+function writeFloppySector(drive, dor, [cylinder, head, sector] = [0, 0, 1]) {
   // Channel 2 writes one sector from DS:1000; drain the seven-byte FDC result.
   return [0x31, 0xc0, 0x8e, 0xd8, 0xc6, 0x06, 0, 0x10, 0x42,
     0xe6, 0x0c, 0xe6, 0x04, 0xb0, 0x10, 0xe6, 0x04, 0xb0, 0xff, 0xe6, 0x05, 0xb0, 1, 0xe6, 0x05,
     0x30, 0xc0, 0xe6, 0x81, 0xb0, 0x4a, 0xe6, 0x0b, 0xb0, 2, 0xe6, 0x0a,
     0xba, 0xf2, 3, 0xb0, dor, 0xee, 0xba, 0xf5, 3,
-    ...[0x45, drive, 0, 0, 1, 2, 1, 0x2a, 0xff].flatMap(value => [0xb0, value, 0xee]),
+    ...[0x45, drive | (head << 2), cylinder, head, sector, 2, sector, 0x2a, 0xff].flatMap(value => [0xb0, value, 0xee]),
     0xba, 0xf4, 3, 0xec, 0x24, 0xc0, 0x3c, 0xc0, 0x75, 0xf9, 0x42, ...Array(7).fill(0xec), 0xeb, 0xfe];
+}
+
+function deskproVideo(model) {
+  const definition = fixture('deskpro-386');
+  if (model !== 'vga') {
+    const donor = fixture(model === 'ega' ? 'ibm-xt-ega' : 'ibm-pc-5150');
+    const video = part(donor, 'video');
+    const optionRom = donor.components.find(row => row.notify?.video === video.id);
+    const removed = definition.components.filter(row => row.type === 'video' || row.role === 'video-option').map(row => row.id);
+    const rows = [video, ...(optionRom ? [optionRom] : [])];
+    definition.components = definition.components.filter(row => !removed.includes(row.id)).concat(rows);
+    definition.firmware = definition.firmware.filter(row => !removed.includes(row.consumer))
+      .concat(donor.firmware.filter(row => rows.some(part => part.id === row.consumer)));
+    definition.defaults = definition.defaults.filter(row => !removed.includes(row.component));
+    definition.source.closure.push(donor.source.closure.find(row => row.path === video.sourcePath));
+    definition.source.closure.sort((a, b) => a.path < b.path ? -1 : 1);
+    part(definition, 'chipset').monitor = 'color';
+    definition.capabilities = requiredCapabilities(definition.components);
+  }
+  return definition;
 }
 
 function topology(actual, definition) {
@@ -500,6 +520,52 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
     assert.deepEqual(result.exports, [{ controller: part(d, 'hdc').id, slot: 0, id: 'synthetic-hard',
       chs: [966, 8, 34, 512], size: 134529024, marker: 0x95 }]);
   });
+
+  for (const [model, capacity] of [['cga', 1200], ['ega', 1200], ['vga', 1200], ['vga', 1440]]) {
+    await t.test(`DeskPro ${model.toUpperCase()} ${capacity} KiB drive mounts, exchanges and writes 720 KiB media`, async () => {
+      const definition = deskproVideo(model);
+      part(definition, 'fdc').slots[0].capacityKiB = capacity;
+      const request = requestFor(rehash(definition));
+      request.media.floppies[0] = floppyMedium(definition, 'A', 720);
+      program(request, writeFloppySector(0, 0x1c, [79, 1, 9]));
+      const result = await page.evaluate(async input => {
+        const vm = await window.newFrame();
+        await vm.connect();
+        const { effective } = await vm.initialize(input);
+        const { length, marker, ...initial } = input.media.floppies[0];
+        const send = chs => {
+          const bytes = new ArrayBuffer(length);
+          const medium = { ...initial, id: 'replacement-720', chs, readOnly: false, bytes };
+          return vm.command('exchange', { controller: initial.controller, slot: 'A', medium }, { transfer: [bytes] });
+        };
+        const rejected = await send([40, 2, 18, 512]).then(() => null, error => error.code);
+        const before = (await vm.command('status')).floppies[0].selected;
+        const exchanged = await send(initial.chs);
+        const running = await vm.command('start');
+        for (let i = 0; i < 50; i++) {
+          const status = await vm.command('status');
+          if (status.floppies[0].changed && !status.busy) break;
+          await new Promise(resolve => setTimeout(resolve, 15));
+        }
+        await vm.command('stop');
+        const captured = await vm.command('capture');
+        return { effective, running, rejected, before, exchanged,
+          exports: captured.exports.map(({ bytes, ...row }) => ({ ...row, length: bytes.byteLength,
+            tail: new Uint8Array(bytes)[bytes.byteLength - 512] })) };
+      }, payload(request));
+      const chs = [80, 2, 9, 512];
+      assert.equal(result.effective.displays[0].model, model);
+      assert.equal(result.effective.floppy.slots[0].capacityKiB, capacity);
+      assert.equal(result.running.cmos.floppyTypes, capacity === 1440 ? 0x42 : 0x22);
+      assert.deepEqual(result.effective.floppy.slots[0].selected, { id: 'synthetic-floppy-a', chs, readOnly: true });
+      assert.equal(result.rejected, 'media-geometry');
+      assert.deepEqual(result.before, result.effective.floppy.slots[0].selected);
+      assert.deepEqual(result.exchanged.status.floppies[0].selected, { id: 'replacement-720', chs, readOnly: false });
+      assert.deepEqual(result.exchanged.exports, []);
+      assert.deepEqual(result.exports, [{ controller: part(definition, 'fdc').id, slot: 'A',
+        id: 'replacement-720', chs, length: 737280, tail: 0x42 }]);
+    });
+  }
 
   await t.test('native AT PIO busy and XT DMA interrupted writes never yield successful exports', async () => {
     for (const model of ['ibm-at-5170', 'ibm-xt-5160']) {

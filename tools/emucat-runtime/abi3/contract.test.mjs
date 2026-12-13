@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { prepareTransferredConstruction, productionProfile } from '../construction/prepare.mjs';
-import { fixture, floppyMedium, requestFor } from '../construction/test-data.mjs';
+import { fixture, floppyMedium, part, rehash, requestFor } from '../construction/test-data.mjs';
 import { sha256 } from '../package-runtime.mjs';
 import { manifestSchema, profileSchema, protocolSchema, wire } from './contract.mjs';
 import { canonicalProfile, digestProfile } from './package.mjs';
@@ -38,7 +38,7 @@ test('adapter fixtures materialize the exact v1 request and pin the same profile
   const vectors = await read('fixtures.json');
   assert(matchWire(wire.envelopes.connect, vectors.pairing));
   assert(matchWire(wire.envelopes.ready, vectors.ready));
-  assert.equal(vectors.pairing.profileSha256, digestProfile().sha256);
+  assert.equal(vectors.pairing.profileSha256, digestProfile({ legacy: true }).sha256);
   assert.equal(canonicalProfile(vectors.canonicalTestVector.profile), vectors.canonicalTestVector.canonical);
   assert.equal(sha256(vectors.canonicalTestVector.canonical), vectors.canonicalTestVector.sha256);
   assert(matchWire(wire.envelopes.request, vectors.transportStatusRequest));
@@ -58,6 +58,38 @@ test('adapter fixtures materialize the exact v1 request and pin the same profile
   const request = { definition, firmware: assets, media };
   assert(matchWire(wire.commands.initialize.payload, request));
   await prepareTransferredConstruction(request);
+});
+
+test('720 KiB is a medium size, not a drive size, on both ABI 3 media commands', async () => {
+  const media = { 360: [360], 1200: [360, 720, 1200], 1440: [360, 720, 1200, 1440] };
+  const { parameters } = productionProfile();
+  assert.deepEqual(parameters.floppy.driveMediaKiB, media);
+  assert.deepEqual(profileSchema().properties.parameters.enum, [productionProfile({ legacy: true }).parameters, parameters]);
+  for (const [drive, supported] of Object.entries(media)) {
+    const definition = fixture('deskpro-386');
+    part(definition, 'fdc').slots[0].capacityKiB = Number(drive);
+    const request = requestFor(rehash(definition));
+    for (const capacity of [160, 180, 320, 360, 720, 1200, 1440]) {
+      const medium = request.media.floppies[0] = floppyMedium(definition, 'A', capacity);
+      const listed = parameters.floppy.mediaKiB.includes(capacity);
+      assert.equal(matchWire(wire.commands.initialize.payload, request), listed);
+      assert.equal(matchWire(wire.commands.exchange.payload, { controller: medium.controller, slot: 'A', medium }), listed);
+      if (supported.includes(capacity)) {
+        const plan = await prepareTransferredConstruction(request);
+        assert.equal(plan.floppies[0].capacity, capacity);
+        assert.deepEqual(plan.floppies[0].chs, parameters.floppy.shapes[capacity]);
+      } else {
+        await assert.rejects(prepareTransferredConstruction(request), { code: 'media-geometry' });
+      }
+    }
+  }
+  const request = requestFor(fixture('deskpro-386'));
+  const medium = request.media.floppies[0] = floppyMedium(request.definition, 'A', 720);
+  medium.chs = [40, 2, 18, 512]; // Same bytes, different shape.
+  await assert.rejects(prepareTransferredConstruction(request), { code: 'media-geometry' });
+  medium.chs = [80, 2, 9, 512];
+  medium.bytes = new ArrayBuffer(737_279);
+  await assert.rejects(prepareTransferredConstruction(request), { code: 'media-geometry' });
 });
 
 test('wire shape rejects invalid binary and mixed success/error responses', () => {

@@ -27,7 +27,7 @@ const chs = { type: 'array', minItems: 4, maxItems: 4,
 const raw = max => ({ 'x-pcjs-type': 'ArrayBuffer', 'x-pcjs-maxBytes': max });
 const rawFloppy = raw(profile.budgets.floppyBytes / 2);
 const rawHardDisk = raw(profile.budgets.hardDiskBytes);
-const floppy = obj({ id: mediaId, controller: component, slot, capacityKiB: one(360, 1200, 1440), chs,
+const floppy = obj({ id: mediaId, controller: component, slot, capacityKiB: one(...profile.parameters.floppy.mediaKiB), chs,
   readOnly: bool, bytes: rawFloppy });
 const hardDisk = obj({ id: mediaId, controller: component, slot: one(0), table, driveType: int(0, 35), chs, bytes: rawHardDisk });
 const romRole = one(...profile.parameters.rom.roles);
@@ -162,8 +162,9 @@ export function protocolSchema() {
 }
 
 export function profileSchema() {
+  const properties = Object.fromEntries(Object.entries(profile).map(([key, value]) => [key, { const: value }]));
   return { '$schema': 'https://json-schema.org/draft/2020-12/schema', title: 'PCx86 2.30 ABI 3 capability profile v1',
-    ...obj({ ...Object.fromEntries(Object.entries(profile).map(([key, value]) => [key, { const: value }])), sha256: sha }) };
+    ...obj({ ...properties, parameters: one(productionProfile({ legacy: true }).parameters, profile.parameters), sha256: sha }) };
 }
 
 export function manifestSchema() {

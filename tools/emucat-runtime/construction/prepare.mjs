@@ -14,7 +14,9 @@ const clockRates = {
   '8086': [8000000], '8088': [4772727], '80188': [4772727], '80286': [6000000, 8000000, 12000000],
   '80386': [16000000],
 };
-const floppyShapes = { '360': [40, 2, 9, 512], '1200': [80, 2, 15, 512], '1440': [80, 2, 18, 512] };
+const legacyFloppyShapes = { '360': [40, 2, 9, 512], '1200': [80, 2, 15, 512], '1440': [80, 2, 18, 512] };
+const floppyShapes = { ...legacyFloppyShapes, '720': [80, 2, 9, 512] };
+const floppyDriveMediaKiB = { '360': [360], '1200': [360, 720, 1200], '1440': [360, 720, 1200, 1440] };
 const monitors = { 'none': 0, 'color': 2, 'mono': 3, 'ega': 0, 'vga': 0 };
 const egaSwitches = ['0001', '0110', '0010'];
 const hardDiskBytes = 134529024;
@@ -59,13 +61,16 @@ const mouseButtons = 3;
 const scanBytes = [1, 2, 4, 6];
 const nativeReadinessMs = 10_000;
 
-export function productionProfile() {
+export function productionProfile({ legacy = false } = {}) {
   const entries = Object.entries(parameters['hardDisk']['types']);
+  const floppy = parameters['floppy'];
   return structuredClone({
     'id': 'pcx86-2.30-construction-abi3', 'version': 1,
     'capabilities': capabilities,
     'parameters': { ...parameters,
-      'floppy': { ...parameters['floppy'], 'shapes': floppyShapes },
+      'floppy': legacy ? { ...floppy, 'shapes': legacyFloppyShapes } :
+        { ...floppy, 'mediaKiB': Object.keys(floppyShapes).map(Number), 'shapes': floppyShapes,
+          'driveMediaKiB': floppyDriveMediaKiB },
       'hardDisk': { ...parameters['hardDisk'], 'shapes': Object.fromEntries(entries.map(([table, types]) =>
         [table, Object.fromEntries(types.map(type => [type, diskGeometry(table, type)]))])) },
     },
@@ -267,30 +272,30 @@ function rawMedia(bytes, shape, transfer) {
   return copy;
 }
 
-export function prepareFloppy(fdc, index, input, transfer = undefined) {
+export function prepareFloppy(fdc, index, input, { transfer, legacy = false } = {}) {
   const slot = fdc['slots'][index];
   if (!slot) mediaFailure('Unknown floppy slot.');
   if (input === null) return null;
   const selected = dataRecord(input, ['id', 'controller', 'slot', 'capacityKiB', 'chs', 'readOnly', 'bytes']);
   const capacity = selected?.['capacityKiB'];
-  const shape = Number.isInteger(capacity) && floppyShapes[capacity];
+  const shape = Number.isInteger(capacity) && (legacy ? legacyFloppyShapes : floppyShapes)[capacity];
   const chs = dataRows(selected?.['chs'], 4);
   if (!shape || !chs || !same(chs, shape) || !mediaId(selected['id']) ||
       selected['controller'] !== fdc['id'] || selected['slot'] !== slot['id'] ||
-      capacity > slot['capacityKiB'] || typeof selected['readOnly'] !== 'boolean')
+      !floppyDriveMediaKiB[slot['capacityKiB']]?.includes(capacity) || typeof selected['readOnly'] !== 'boolean')
     mediaFailure('Floppy selection does not match its controller, slot or exact geometry.');
   return { 'capacity': capacity, 'id': selected['id'], 'readOnly': selected['readOnly'],
     'bytes': rawMedia(selected['bytes'], shape, transfer), 'chs': shape };
 }
 
-function prepareMedia(definition, input, transfer = undefined) {
+function prepareMedia(definition, input, options) {
   const data = dataRecord(input, ['floppies', 'hardDisks']);
   const fdc = definition['components'].find(p => p['type'] === 'fdc');
   const hdc = definition['components'].find(p => p['type'] === 'hdc');
   const floppyRows = dataRows(data?.['floppies'], fdc['slots'].length);
   const hardRows = dataRows(data?.['hardDisks'], hdc?.['slots'].length ?? 0);
   if (!floppyRows || !hardRows) mediaFailure('Explicit selection is required for every slot, and only those slots.');
-  const floppies = floppyRows.map((row, index) => prepareFloppy(fdc, index, row, transfer));
+  const floppies = floppyRows.map((row, index) => prepareFloppy(fdc, index, row, options));
   const floppyTotal = floppies.reduce((total, row) => total + (row?.['bytes'].byteLength ?? 0), 0);
   if (floppyTotal > floppyBytes) mediaFailure('Selected floppies exceed the aggregate byte budget.');
   const ids = floppies.filter(Boolean).map(s => s['id']);
@@ -307,7 +312,7 @@ function prepareMedia(definition, input, transfer = undefined) {
     const length = chs.reduce((n, value) => n * value, 1);
     if (length > hardDiskBytes || floppyTotal + length > budgets['selectedMediaBytes'])
       mediaFailure('Selected hard disk exceeds the byte budget.');
-    return { id: selection['id'], type: constraint['type'], chs, bytes: rawMedia(selection['bytes'], chs, transfer) };
+    return { id: selection['id'], type: constraint['type'], chs, bytes: rawMedia(selection['bytes'], chs, options.transfer) };
   });
   return { floppies, hardDisks };
 }
@@ -328,9 +333,9 @@ async function prepare(input, signal, ownsBuffers) {
   if (signal?.aborted) throw constructionError('device', 'device-readiness', 'Construction was cancelled.');
   const transfer = ownsBuffers ? { seen: new Set(), total: 0 } : undefined;
   const { buffers, checks } = prepareFirmware(definition, request['firmware'], transfer);
-  const ownedMedia = ownsBuffers ? prepareMedia(definition, request['media'], transfer) : null;
+  const ownedMedia = ownsBuffers ? prepareMedia(definition, request['media'], { transfer }) : null;
   await Promise.all(checks.map(check => check()));
   if (signal?.aborted) throw constructionError('device', 'device-readiness', 'Construction was cancelled.');
-  const media = ownedMedia ?? prepareMedia(definition, request['media']);
+  const media = ownedMedia ?? prepareMedia(definition, request['media'], { legacy: true });
   return { definition, buffers, ...media };
 }

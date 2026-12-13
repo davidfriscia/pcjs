@@ -280,7 +280,8 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
             if (index < 0 || !payload || !own(payload, 'medium'))
                 throw constructionError('media', 'media-geometry', 'Unknown exchange slot or missing selection.');
             if (floppyBusy()) throw failure('media-busy', 'Floppy exchange requires an idle controller.');
-            const replacement = prepareFloppy(fdcPart, index, payload['medium'], ownsBuffers ? { seen: new Set(), total: 0 } : undefined);
+            const replacement = prepareFloppy(fdcPart, index, payload['medium'],
+                ownsBuffers ? { transfer: { seen: new Set(), total: 0 } } : { legacy: true });
             if (ownsBuffers) {
                 const selections = floppyDrives();
                 if (replacement && selections.some((row, position) => position !== index && row?.['id'] === replacement['id']))
@@ -441,7 +442,7 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
             fdcPart['slots'].some((slot, index) => {
                 const drive = fdc.aDrives[index];
                 return drive.disk || !same([drive.nCylinders, drive.nHeads, drive.nSectors, drive.cbSector],
-                    floppyShapes[slot['capacityKiB']]);
+                    legacyFloppyShapes[slot['capacityKiB']]);
             }))
             throw failure('media-geometry', 'Native floppy controller differs from the declared empty topology.', fdcPart);
         if (hdc && (DRIVE_CTRLS[hdc.iDriveCtrl] !== hdcPart['table'] ||

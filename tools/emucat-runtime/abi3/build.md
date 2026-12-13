@@ -43,16 +43,16 @@ zero-filled padding and two zero end blocks. Only `LICENSE.txt`, `NOTICE.txt`, `
 bridge bytes are the single `pcx86.js`; HTML is the bootstrap. No fixtures, private data,
 source maps, harness, guest content or engine control exports are in the archive.
 
-## Windows production mode (not qualified here)
+## Windows production mode
 
 Use Windows x64, Git, `tar.exe`, Node **22.22.3**, npm **10.9.8**, and Java
 **21.0.11+9-LTS-211** with the same locked Closure backend. In the approved environment:
 
 ```powershell
-npm --prefix tools/emucat-runtime ci --ignore-scripts --no-audit --no-fund
-npm --prefix tools/emucat-runtime run build -- --abi3-release pcx86-emucat-abi3-b41 $env:EVIDENCE\abi3-release-a
-npm --prefix tools/emucat-runtime run build -- --abi3-release pcx86-emucat-abi3-b41 $env:EVIDENCE\abi3-release-b
-node tools/emucat-runtime/abi3/verify.mjs $env:EVIDENCE\abi3-release-a $env:PINNED_SHA256 $env:PINNED_BYTES
+fnm exec --using=22.22.3 npm.cmd --prefix tools\emucat-runtime ci --ignore-scripts --no-audit --no-fund
+fnm exec --using=22.22.3 npm.cmd --prefix tools\emucat-runtime run build -- --abi3-release pcx86-emucat-abi3-b5c2 $env:EVIDENCE\abi3-release-a
+fnm exec --using=22.22.3 npm.cmd --prefix tools\emucat-runtime run build -- --abi3-release pcx86-emucat-abi3-b5c2 $env:EVIDENCE\abi3-release-b
+fnm exec --using=22.22.3 node tools\emucat-runtime\abi3\verify.mjs $env:EVIDENCE\abi3-release-a $env:PINNED_SHA256 $env:PINNED_BYTES
 ```
 
 Verify both independently built archives byte-for-byte, run compiled isolation, media, resource
@@ -62,3 +62,7 @@ artifact. Preview mode always produces a `-preview` release identity and `buildM
 production mode retains all toolchain guards and emits `buildMode:production`. Neither flag
 asserts qualification. Do not reuse preview digests as production pins or claim cross-platform
 reproducibility.
+
+The B5c.2 browser suite exercises native 720 KiB initialize, exchange and last-sector I/O on synthetic
+DeskPro CGA/EGA/VGA guests. These cases do not replace qualification with the authorized firmware,
+media and independent adapter from the intended deployment.
