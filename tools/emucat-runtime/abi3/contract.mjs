@@ -1,5 +1,6 @@
 import { definitionLimit } from '../construction/definition.mjs';
 import { productionProfile } from '../construction/prepare.mjs';
+import { nvramCodec } from './nvram.mjs';
 
 const profile = productionProfile();
 const obj = (properties, optional = []) => ({ type: 'object', additionalProperties: false,
@@ -40,6 +41,7 @@ const display = obj({ id: component, adapter: int(), monitor: nullable(int()), m
   address: nullable(int(0, 0xffffffff)), apertureBytes: int(0, 0x20000), width: int(0, 4096), height: int(0, 4096),
   presentationWidth: int(1, 4096), presentationHeight: int(1, 4096) });
 const cmos = nullable(obj({ floppyTypes: int(0, 255), hardDiskTypes: int(0, 255), baseKiB: int(), extendedKiB: int() }));
+const nvram = obj({ codec: one(nvramCodec), definitionDigest: sha, biosSha256: sha, value: int(1, 2), sha256: sha });
 const active = one('ready', 'running', 'paused');
 const operationNames = ['initialize', ...profile.operations, ...Object.keys(profile.conditionalOperations)];
 const operation = obj({ command: one(...profile.operations, ...Object.keys(profile.conditionalOperations)),
@@ -90,20 +92,21 @@ const payloads = {
   initialize: obj({ definition: { '$ref': '../construction/fixtures/schema.json', 'x-pcjs-maxBytes': definitionLimit },
     firmware: list(asset, profile.budgets.declaredFirmwareUses), media: obj({
       floppies: list(nullable(floppy), 4, 1), hardDisks: list(nullable(hardDisk), 2),
-    }) }),
+    }), nvram }, ['nvram']),
   scan: { ...list(int(0, 255), 6, 1), anyOf: profile.input.scanLengths.map(length => ({ minItems: length, maxItems: length })) },
   mouse: obj({ dx: int(-127, 127), dy: int(-127, 127), buttons: int(0, 3) }),
   display: obj({ display: nullable(component) }), screenshot: obj({ display: nullable(component) }),
   exchange: obj({ controller: component, slot, medium: nullable(floppy) }),
 };
 const results = {
-  initialize: obj({ state: one('ready'), definitionDigest: sha, effective, operations: list(operation, 14, 13) }),
+  initialize: obj({ state: one('ready'), definitionDigest: sha, effective, operations: list(operation, 14, 13),
+    nvramCodec: one(nvramCodec) }, ['nvramCodec']),
   status: either(obj({ state: one('transport-ready') }), status),
   display,
   screenshot: obj({ display: component, png: { 'x-pcjs-type': 'Blob', 'x-pcjs-mime': 'image/png',
     'x-pcjs-maxBytes': profile.budgets.screenshotBytes } }),
   exchange: obj({ status, exports: { ...exportRows, maxItems: 1 } }),
-  capture: obj({ state: one('disposed'), exports: exportRows }),
+  capture: obj({ state: one('disposed'), exports: exportRows, nvram: nullable(nvram) }, ['nvram']),
   dispose: disposed,
 };
 const codes = {
@@ -114,7 +117,7 @@ const codes = {
     'video_topology', 'video_options', 'video_aperture', 'unclaimed_firmware', 'floppy_slots', 'disk_controller',
     'required_disk_rom', 'disk_slots', 'disk_geometry', 'peripheral_port', 'component_reference', 'required_capabilities'],
   integrity: ['digest_mismatch'], capability: ['capability-unavailable'], asset: ['asset-integrity'],
-  media: ['media-geometry', 'media-busy', 'capture-unstable'],
+  media: ['media-geometry', 'media-busy', 'capture-unstable', 'nvram-invalid', 'nvram-checksum'],
   device: ['bus-initialization', 'device-readiness', 'display-unavailable', 'input-backpressure', 'native-failure'],
   lifecycle: ['invalid-state', 'cancelled', 'timeout'],
   protocol: ['invalid-input', 'bad-envelope', 'wrong-session', 'out-of-order', 'operation-in-progress', 'invalid-response'],
@@ -176,5 +179,6 @@ export function manifestSchema() {
         gulp: one('5.0.1'), gulpCli: one('3.1.0'), closure: one('20260128.0.0'), closureBackend: one('java') }),
       recipe: obj({ id: one('pcjs-emucat-gulp-advanced-v3'), sha256: sha }), lockSha256: sha, inputsSha256: sha,
       artifacts: obj(Object.fromEntries(['LICENSE.txt', 'NOTICE.txt', 'pcx86.js', 'runtime.css', 'runtime.html']
-        .map(name => [name, artifact]))), license: one('LICENSE.txt'), notice: one('NOTICE.txt') }) };
+        .map(name => [name, artifact]))), license: one('LICENSE.txt'), notice: one('NOTICE.txt'),
+      nvramCodec: one(nvramCodec) }, ['nvramCodec']) };
 }

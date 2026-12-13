@@ -210,7 +210,7 @@
     }
 
     function releaseKeys() { if (kbd) kbd.clearActiveKeys(); }
-    function operate(command) {
+    function operate(command, beforeStart = undefined) {
         if (command === "status") return status();
         if (command === "dispose") {
             releaseKeys();
@@ -227,6 +227,10 @@
             if (state !== "ready") throw Error("Runtime must be ready to start");
             cmp.powerOn(Computer.RESUME_NONE);
             if (!cmp.flags.powered) throw Error("PCx86 power-on failed");
+            if (beforeStart) {
+                if (cpu.flags.running) throw Error("PCx86 started before hardware initialization completed");
+                beforeStart();
+            }
             cpu.startCPU();
             state = "running";
             break;
