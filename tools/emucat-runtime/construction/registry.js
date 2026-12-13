@@ -58,7 +58,7 @@ function genericKey(sequence) {
     return null;
 }
 
-async function initializeConstruction(request, ownsBuffers = false) {
+async function initializeConstruction(request, ownsBuffers = false, nvram = null) {
     if (genericDispose) throw failure('instance-in-use', 'Only one construction may be active per document.');
     genericDispose = dispose;
     let namespace = '', timeout, rejectReadiness, fdcPart, entries, mouse, mouseSerial, compaqRAM, speaker, executing = false;
@@ -206,7 +206,7 @@ async function initializeConstruction(request, ownsBuffers = false) {
             return nativeStatus();
         case 'start':
             try {
-                operate('start');
+                operate('start', nvram ? () => nvram['restore'](fdc.chipset) : undefined);
                 // Native Computer logs a component's power exception and can still start the CPU.
                 if (ownsBuffers && Component.getComponents(`${namespace}.`).some(device => !device.flags.initDone))
                     throw failure('bus-initialization', 'A native component did not complete power-on.');
@@ -325,11 +325,14 @@ async function initializeConstruction(request, ownsBuffers = false) {
                 error.cause = cause;
                 throw error;
             }
+            const nvramRecord = nvram ? await nvram['capture'](fdc.chipset) : undefined;
+            ensure();
             if (before !== generation || cpu.flags.running || floppyBusy() || mounted.some(([disk, writes], index) =>
                 disk !== fdc.aDrives[index].disk || writes !== floppyMeta.get(disk)?.generation))
                 throw failure('capture-unstable', 'Media changed during capture.');
             await dispose();
-            return { 'state': 'disposed', 'exports': exports, ...(hard['image'] && { 'image': hard['image'] }) };
+            return { 'state': 'disposed', 'exports': exports, ...(hard['image'] && { 'image': hard['image'] }),
+                ...(nvram !== null && { 'nvram': nvramRecord }) };
         }
         default:
             throw failure('invalid-input', 'Unknown construction operation.');

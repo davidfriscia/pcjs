@@ -8,6 +8,7 @@ import {
   artifacts, baseline, pack, profiles, qualification, recipeId, releasePattern, sha256, toolchain,
 } from './package-runtime.mjs';
 import { wire } from './abi3/contract.mjs';
+import { nvramCodec } from './abi3/nvram.mjs';
 import { digestProfile, packAbi3, runtimeFiles } from './abi3/package.mjs';
 import { engineBaseline } from './construction/definition.mjs';
 
@@ -33,7 +34,7 @@ assert(process.argv.length === 5 &&
   'Usage: npm run build -- <mode> pcx86-emucat-<version> <new-output-directory>');
 const constructionFiles = ['construction/fixtures/schema.json', 'construction/definition.mjs',
   'construction/prepare.mjs', 'construction/registry.js'];
-if (abi3) recipeFiles.push(...constructionFiles, ...['bridge.js', 'contract.mjs', 'package.mjs', 'runtime.html', 'validate.mjs']
+if (abi3) recipeFiles.push(...constructionFiles, ...['bridge.js', 'contract.mjs', 'nvram.mjs', 'package.mjs', 'runtime.html', 'validate.mjs']
   .map(name => `abi3/${name}`));
 if (construction) {
   assert(release === 'pcx86-emucat-construction-preview', 'Use the construction harness preview identifier');
@@ -150,6 +151,7 @@ try {
       hooks = hooks.split(legacy)[0] + end;
       const identity = { protocol: 3, adapter: 3, release, profileSha256: digestProfile().sha256 };
       registry = harness.split(development)[0] + stripModules(recipe['abi3/validate.mjs'].toString()) +
+        stripModules(recipe['abi3/nvram.mjs'].toString()) +
         recipe['abi3/bridge.js'].toString() +
         `\nstartProductionBridge(JSON.parse(${JSON.stringify(JSON.stringify(identity))}), JSON.parse(${JSON.stringify(JSON.stringify(wire))}));`;
     }
@@ -198,6 +200,7 @@ try {
     const result = abi3 ? {
       schemaVersion: 3, engine: 'pcx86', engineVersion: '2.30', engineBaseline, sourceRepository: 'davidfriscia/pcjs', sourceCommit,
       release, bridgeProtocol: 3, adapterCompatibility: 3, constructionVersions: [1], constructionProfile: digestProfile(),
+      nvramCodec,
       buildMode: abi3Preview ? 'integration-preview' : 'production',
       toolchain: abi3Preview ? { ...toolchain, node: process.versions.node, npm: npmVersion,
         platform: `${process.platform}-${process.arch}`, java: javaRuntime } : toolchain,

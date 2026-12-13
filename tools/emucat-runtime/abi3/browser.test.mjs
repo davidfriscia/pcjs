@@ -13,6 +13,8 @@ import { matchWire } from './validate.mjs';
 
 const directory = process.env.PCJS_ABI3_TEST_DIR;
 const inventoryFile = process.env.PCJS_CONSTRUCTION_INVENTORY;
+const nvramFixtures = process.env.PCJS_ABI3_NVRAM_FIXTURES;
+const recoveredNvram = process.env.PCJS_ABI3_RECOVERED_NVRAM;
 
 function payload(request) {
   const media = ({ bytes, ...row }) => ({ ...row, length: bytes.byteLength, marker: new Uint8Array(bytes)[128] });
@@ -163,9 +165,9 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
           return message.result;
         },
         async initialize(input, alter) {
-          const inflate = ({ length, marker, ...rest }) => {
-            const bytes = new Uint8Array(length);
-            bytes[128] = marker;
+          const inflate = ({ length, marker, data, ...rest }) => {
+            const bytes = data ? Uint8Array.from(data) : new Uint8Array(length);
+            if (marker !== undefined) bytes[128] = marker;
             return { ...rest, bytes: bytes.buffer };
           };
           const value = { definition: input.definition,
@@ -192,6 +194,90 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
 
   const pc = fixture('ibm-pc-5150');
   const input = payload(requestFor(pc));
+  for (const board of ['compaq', 'ibm']) {
+    await t.test(`selective NVRAM cold boot with private ${board} firmware and Setup`, {
+      skip: !nvramFixtures && 'Set PCJS_ABI3_NVRAM_FIXTURES to private exact-binding inputs',
+    }, async () => {
+      const request = JSON.parse(await readFile(join(nvramFixtures, `${board}-private-input.json`), 'utf8'));
+      const convert = ({ bytes, ...row }) => ({ ...row, ...(Array.isArray(bytes) ? { data: bytes } : { length: bytes }) });
+      const guest = { ...request, media: {
+        floppies: request.media.floppies.map(row => row && convert(row)),
+        hardDisks: request.media.hardDisks.map(row => row && convert(row)),
+      } };
+      const recovered = board === 'compaq' && recoveredNvram ?
+        JSON.parse(await readFile(recoveredNvram, 'utf8')) : null;
+      const results = await page.evaluate(async ({ board, guest, unsupported, recovered }) => {
+        const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+        async function launch(record, selected = guest) {
+          const vm = await window.newFrame();
+          if (!await vm.connect()) throw Error('NVRAM test did not establish the isolated port');
+          return vm.initialize(selected, value => { if (record) value.nvram = record; });
+        }
+        async function keys(...scan) {
+          for (const make of scan) {
+            await window.vm.command('scan', [make]);
+            await delay(55);
+            await window.vm.command('scan', [make | 0x80]);
+            await delay(95);
+          }
+        }
+        const initialized = await launch();
+        const first = await window.vm.command('start');
+        await delay(18_000);
+        if (board === 'compaq') {
+          await keys(59); // F1, wait for DOS, then SETUP.
+          await delay(7_000);
+          await keys(31, 18, 20, 22, 25, 28);
+          await delay(3_000);
+          for (const scan of [[28], [28], [28], [28], [49, 28], [7, 28], [3, 28], [28], [49, 28], [28]]) {
+            await keys(...scan);
+            await delay(1_250);
+          }
+          await delay(17_000);
+        }
+        await window.vm.command('stop');
+        const saved = (await window.vm.command('capture')).nvram;
+        if (!saved) throw Error('Real guest Setup did not produce a non-default NVRAM record');
+
+        const invalid = await launch({ ...saved, sha256: '0'.repeat(64) })
+          .then(() => null, error => error.code);
+        const mismatch = await launch(saved, unsupported).then(() => null, error => error.code);
+        const fresh = await launch(recovered ?? saved);
+        const resumed = await window.vm.command('start');
+        await delay(19_000);
+        await window.vm.command('stop');
+        const restored = (await window.vm.command('capture')).nvram;
+        let columns80 = null;
+        if (board === 'compaq') {
+          const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(
+            `${saved.codec}:${saved.definitionDigest}:${saved.biosSha256}:2`,
+          ));
+          const hash = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
+          await launch({ ...saved, value: 2, sha256: hash });
+          const status = await window.vm.command('start');
+          await delay(19_000);
+          await window.vm.command('stop');
+          const record = (await window.vm.command('capture')).nvram;
+          columns80 = { status, record };
+        }
+        return { initialized, first, saved, invalid, mismatch, fresh, resumed, restored, columns80 };
+      }, { board, guest, unsupported: input, recovered });
+      assert.equal(results.initialized.nvramCodec, 'pcx86-at-cmos-v1');
+      assert.equal(results.saved.value, 1);
+      assert.equal(results.invalid, 'nvram-invalid');
+      assert.equal(results.mismatch, 'nvram-invalid');
+      assert.equal(results.fresh.nvramCodec, 'pcx86-at-cmos-v1');
+      assert.deepEqual(results.resumed.cmos, results.first.cmos);
+      assert.equal(results.resumed.cmos.baseKiB, 640);
+      assert.equal(results.resumed.cmos.extendedKiB, 0);
+      assert.deepEqual(results.restored, results.saved);
+      if (recovered) assert.deepEqual(recovered, results.saved);
+      if (board === 'compaq') {
+        assert.equal(results.columns80?.record.value, 2);
+        assert.deepEqual(results.columns80?.status.cmos, results.first.cmos);
+      }
+    });
+  }
   await t.test('CSP, sandbox, authenticated parent, exact pairing and one-port acceptance', async () => {
     const results = await page.evaluate(async identity => {
       await window.newFrame({ configuredOrigin: 'http://127.0.0.1:1' });

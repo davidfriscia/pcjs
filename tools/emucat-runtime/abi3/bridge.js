@@ -37,6 +37,8 @@ function startProductionBridge(identity, wire) {
     'media-geometry': 'Media does not match the authorized slot, identity or exact geometry.',
     'media-busy': 'Native disk I/O is not idle.',
     'capture-unstable': 'Native disk state cannot be exported safely.',
+    'nvram-invalid': 'The NVRAM record or guest configuration is not supported for this binding.',
+    'nvram-checksum': 'The guest CMOS checksum is invalid; stable capture was refused.',
     'device-readiness': 'Native components did not become ready.',
     'bus-initialization': 'Native power or hardware verification failed.',
     'native-failure': 'The native operation failed.',
@@ -143,7 +145,10 @@ function startProductionBridge(identity, wire) {
   async function run(name, payload) {
     if (name === 'initialize') {
       state = 'initializing';
-      const native = await initializeConstruction(payload, true);
+      const { 'definition': definition, 'firmware': firmware, 'media': media, 'nvram': record } = payload;
+      const nvram = await nvramHooks(definition, firmware, record);
+      if (state !== 'initializing') return null;
+      const native = await initializeConstruction({ 'definition': definition, 'firmware': firmware, 'media': media }, true, nvram);
       if (state !== 'initializing') return null;
       machine = native;
       hardware = effectiveHardware(payload['definition'], machine['effective']);
@@ -156,7 +161,8 @@ function startProductionBridge(identity, wire) {
       const supported = machine['effective']['operations'].map(command => ({ 'command': command,
         'states': wire['commands'][command]['states'].filter(state => state !== 'transport-ready'),
         'conditional': command === 'mouse' ? 'peripheral.mouse' : null }));
-      return { 'state': state, 'effective': hardware, 'definitionDigest': payload['definition']['digest'], 'operations': supported };
+      return { 'state': state, 'effective': hardware, 'definitionDigest': definition['digest'], 'operations': supported,
+        ...(nvram && { 'nvramCodec': nvramCodec }) };
     }
     if (name === 'dispose') {
       await genericDispose?.();
@@ -190,7 +196,8 @@ function startProductionBridge(identity, wire) {
     }
     case 'capture':
       if (result['busy']) throw fault('media', 'media-busy');
-      return { 'state': 'disposed', 'exports': exportMedia(result) };
+      return { 'state': 'disposed', 'exports': exportMedia(result),
+        ...(Object.hasOwn(result, 'nvram') && { 'nvram': result['nvram'] }) };
     default:
       state = result['state'];
       return publicStatus(result);
