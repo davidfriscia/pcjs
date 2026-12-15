@@ -173,7 +173,11 @@ fullscreen API, pointer lock or focus capture are exported. The app controls asp
 `scan` is a single complete Set-1 make or break sequence, not a DOM key name. Accept ordinary
 one-byte make/break codes `01..53`, `57`, `58`; `E0` prefixes for codes
 `1C,1D,35,38,47,48,49,4B,4D,4F,50,51,52,53`; sequences `E0 2A E0 37`,
-`E0 B7 E0 AA`, `E0 46 E0 C6` and `E1 1D 45 E1 9D C5`. Reserve queue bytes for
+`E0 B7 E0 AA`, `E0 46 E0 C6` and `E1 1D 45 E1 9D C5`. Only an initialized
+`iso102` keyboard accepts the additional one-byte `56` make and `D6` break
+for `IntlBackslash`; `Backslash` remains `2B`/`AB`. The ABI 3 profile advertises
+`keyboard.iso102` for 32-bit construction. This uses PCx86's enhanced keyboard
+transport; the guest still selects its own layout. Reserve queue bytes for
 held releases within the 20-code native keyboard limit. Release held keys in reverse make order.
 Mouse deltas are signed integers in `[-127,127]`, buttons are the mask 0–3, and the UART limit
 is 64 receive bytes including a 15-byte reserve for queued motion/button changes and release.

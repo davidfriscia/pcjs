@@ -1,4 +1,7 @@
 /* Compiled into the pinned engine hook closure. */
+// ISO 102 uses the same native enhanced keyboard; the extra physical key is admitted at the Set-1 boundary.
+const nativeKeyboardModel = model => model === 'iso102' ? 'us101' : model;
+
 const constructorRegistry = {
     'bus': p => p['addressBits'],
     'cpu': (p, id) => new CPUx86({ 'id': id, 'model': p['model'], 'cycles': p['hz'], 'autoStart': false }),
@@ -28,7 +31,7 @@ const constructorRegistry = {
             'screenWidth': canvas.width, 'screenHeight': canvas.height,
         }, canvas, context, undefined, undefined, []);
     },
-    'keyboard': (p, id) => new Keyboardx86({ 'id': id, 'model': p['model'] }),
+    'keyboard': (p, id) => new Keyboardx86({ 'id': id, 'model': nativeKeyboardModel(p['model']) }),
     'serial': (p, id) => new SerialPort({ 'id': id, 'adapter': p['adapter'] }),
     'parallel': (p, id) => new ParallelPort({ 'id': id, 'adapter': p['adapter'] }),
     'mouse': (p, id) => new Mouse({ 'id': id, 'serial': `part-${p['serial']}`, 'scaleMouse': 1 }),
@@ -45,13 +48,14 @@ const genericSpecial = new Map([
     ['224,42,224,55', [0xe0, 0xb7, 0xe0, 0xaa]], ['224,183,224,170', []],
 ]);
 
-function genericKey(sequence) {
+function genericKey(sequence, model) {
     if (!Array.isArray(sequence) || ![1, 2, 4, 6].includes(sequence.length) ||
         [...sequence].some(b => !Number.isInteger(b) || b < 0 || b > 255)) return null;
     const special = genericSpecial.get(sequence.join(','));
     if (special) return [sequence[1] === 0x2a || sequence[1] === 0xb7 ? 'print' : null, special.length ? special : null];
     const last = sequence[sequence.length - 1], code = last & 127;
-    if (sequence.length === 1 && ((code >= 1 && code <= 0x53) || code === 0x57 || code === 0x58))
+    if (sequence.length === 1 && ((code >= 1 && code <= 0x53) || code === 0x57 || code === 0x58 ||
+        (model === 'iso102' && code === 0x56)))
         return [code, last < 128 ? [code | 128] : null];
     if (sequence.length === 2 && sequence[0] === 0xe0 && genericExtended.has(code))
         return [`e${code}`, last < 128 ? [0xe0, code | 128] : null];
@@ -61,7 +65,7 @@ function genericKey(sequence) {
 async function initializeConstruction(request, ownsBuffers = false, nvram = null) {
     if (genericDispose) throw failure('instance-in-use', 'Only one construction may be active per document.');
     genericDispose = dispose;
-    let namespace = '', timeout, rejectReadiness, fdcPart, entries, mouse, mouseSerial, compaqRAM, speaker, executing = false;
+    let namespace = '', timeout, rejectReadiness, fdcPart, keyboardModel, entries, mouse, mouseSerial, compaqRAM, speaker, executing = false;
     let displays = [];
     const listeners = new AbortController();
     const held = new Map();
@@ -260,7 +264,7 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
             return nativeStatus();
         }
         case 'scan': {
-            const key = genericKey(payload);
+            const key = genericKey(payload, keyboardModel);
             if (!key) throw failure('invalid-input', 'Expected a supported Set-1 scancode sequence.');
             const [id, up] = key;
             let reserve = up?.length ?? 0;
@@ -359,6 +363,7 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
         const parts = plan.definition['components'];
         const find = type => parts.find(p => p['type'] === type);
         fdcPart = find('fdc');
+        keyboardModel = find('keyboard')['model'];
         const hdcPart = find('hdc');
         const busPart = find('bus');
         plan.floppyTypes = fdcPart['slots'].map(s => s['capacityKiB']);
@@ -405,7 +410,7 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
         const chipset = devices.get('chipset');
         speaker = chipset;
         if (cmp.bus.nBusWidth !== busPart['addressBits'] || cpu.model !== find('cpu')['model'] ||
-            cpu.getBaseCyclesPerSecond() !== find('cpu')['hz'] || kbd.model.toLowerCase() !== find('keyboard')['model'] ||
+            cpu.getBaseCyclesPerSecond() !== find('cpu')['hz'] || kbd.model.toLowerCase() !== nativeKeyboardModel(keyboardModel) ||
             chipset.model !== ChipSet.MODELS[board['model']] || chipset.getDIPVideoMonitor() !== monitors[board['monitor']] ||
             !!chipset.volumeInit !== board['speaker'] ||
             ['sw1', 'sw2'].some((bank, index) => board[bank] && chipset.aDIPSwitches[index][0] !== dip(board[bank])) ||
@@ -505,7 +510,7 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
             'peripherals': entries.filter(({ part }) => ['serial', 'parallel', 'mouse'].includes(part['type']))
                 .map(({ part, device }) => part['type'] === 'mouse' ? { 'id': part['id'], 'serial': part['serial'] } :
                     { 'id': part['id'], 'adapter': device.iAdapter, 'port': device.portBase, 'irq': device.nIRQ }),
-            'keyboard': kbd.model.toLowerCase(),
+            'keyboard': keyboardModel,
             'floppy': { 'id': fdcPart['id'], 'slots': fdcPart['slots'], 'selected': floppyTopology },
             'hardDisk': hardTopology, 'operations': [...operations, ...(mouse ? ['mouse'] : [])],
         };

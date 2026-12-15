@@ -43,7 +43,7 @@ export function packAbi3(manifest, files) {
   assert.equal(manifest.bridgeProtocol, 3);
   assert.equal(manifest.adapterCompatibility, 3);
   assert.deepEqual(manifest.constructionVersions, [1]);
-  assert([digestProfile(), digestProfile({ legacy: true })].some(profile =>
+  assert([digestProfile(), digestProfile({ iso102: false }), digestProfile({ legacy: true })].some(profile =>
     isDeepStrictEqual(manifest.constructionProfile, profile)), 'Unrecognized construction profile');
   assert.equal(manifest.constructionProfile.sha256, sha256(canonicalProfile(manifest.constructionProfile)));
   assert.equal(manifest.buildMode, manifest.release.endsWith('-preview') ? 'integration-preview' : 'production');

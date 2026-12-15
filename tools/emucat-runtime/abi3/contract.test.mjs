@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { prepareTransferredConstruction, productionProfile } from '../construction/prepare.mjs';
+import { requiredCapabilities } from '../construction/definition.mjs';
+import { prepareConstruction, prepareTransferredConstruction, productionProfile } from '../construction/prepare.mjs';
 import { fixture, floppyMedium, part, rehash, requestFor } from '../construction/test-data.mjs';
 import { sha256 } from '../package-runtime.mjs';
 import { manifestSchema, profileSchema, protocolSchema, wire } from './contract.mjs';
@@ -30,6 +31,7 @@ test('profile canonicalization sorts numeric keys lexically and omits only its o
   const expected = '{"a":{"10":4,"2":3},"z":[{"a":0,"b":1,"sha256":"retained"},"x"]}';
   assert.equal(canonicalProfile(c), expected);
   assert.equal(digestProfile().sha256, sha256(canonicalProfile(digestProfile())));
+  assert.equal(digestProfile({ iso102: false }).sha256, '5a1a7589578f3c9777eb158fcd683287773b4d4a2a0e8d53687e2c1004df9da0');
   c.z.reverse();
   assert.notEqual(canonicalProfile(c), expected);
 });
@@ -64,7 +66,8 @@ test('720 KiB is a medium size, not a drive size, on both ABI 3 media commands',
   const media = { 360: [360], 1200: [360, 720, 1200], 1440: [360, 720, 1200, 1440] };
   const { parameters } = productionProfile();
   assert.deepEqual(parameters.floppy.driveMediaKiB, media);
-  assert.deepEqual(profileSchema().properties.parameters.enum, [productionProfile({ legacy: true }).parameters, parameters]);
+  assert.deepEqual(profileSchema().properties.parameters.enum,
+    [productionProfile({ legacy: true }).parameters, productionProfile({ iso102: false }).parameters, parameters]);
   for (const [drive, supported] of Object.entries(media)) {
     const definition = fixture('deskpro-386');
     part(definition, 'fdc').slots[0].capacityKiB = Number(drive);
@@ -90,6 +93,19 @@ test('720 KiB is a medium size, not a drive size, on both ABI 3 media commands',
   medium.chs = [80, 2, 9, 512];
   medium.bytes = new ArrayBuffer(737_279);
   await assert.rejects(prepareTransferredConstruction(request), { code: 'media-geometry' });
+});
+
+test('ISO 102 is available to ABI 3 on the reviewed 32-bit construction path only', async () => {
+  const iso = name => {
+    const definition = fixture(name);
+    part(definition, 'keyboard').model = 'iso102';
+    definition.capabilities = requiredCapabilities(definition.components);
+    return requestFor(rehash(definition));
+  };
+  const request = iso('deskpro-386');
+  assert.equal(part((await prepareTransferredConstruction(request)).definition, 'keyboard').model, 'iso102');
+  await assert.rejects(prepareTransferredConstruction(iso('ibm-at-5170')), { code: 'capability-unavailable' });
+  await assert.rejects(prepareConstruction(request), { code: 'capability-unavailable' });
 });
 
 test('wire shape rejects invalid binary and mixed success/error responses', () => {

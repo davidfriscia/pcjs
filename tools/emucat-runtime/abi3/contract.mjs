@@ -63,7 +63,7 @@ const effective = obj({
     notify: nullable(obj({ video: component, offsets: list(int(), 3, 1) })) }), 12, 1),
   displays: list(obj({ ...display.properties, model: one(...profile.parameters.video.models), memoryBytes: int(4096, 262144),
     irq: nullable(int(-1, 15)), switches: nullable(int(0, 15)), fontOffsets: list(int(), 3) }), 2, 1),
-  keyboard: obj({ id: component, model: one('us83', 'us84', 'us101') }),
+  keyboard: obj({ id: component, model: one(...new Set(Object.values(profile.parameters.keyboard).flat())) }),
   peripherals: list(either(obj({ id: component, type: one('mouse'), serial: component }),
     obj({ id: component, type: one('serial', 'parallel'), adapter: int(1, 3), port: int(0, 65535), irq: int(0, 15) })), 6),
   floppy: obj({ id: component, slots: list(obj({ id: slot, capacityKiB: one(360, 1200, 1440),
@@ -163,8 +163,10 @@ export function protocolSchema() {
 
 export function profileSchema() {
   const properties = Object.fromEntries(Object.entries(profile).map(([key, value]) => [key, { const: value }]));
+  const historical = productionProfile({ iso102: false });
   return { '$schema': 'https://json-schema.org/draft/2020-12/schema', title: 'PCx86 2.30 ABI 3 capability profile v1',
-    ...obj({ ...properties, parameters: one(productionProfile({ legacy: true }).parameters, profile.parameters), sha256: sha }) };
+    ...obj({ ...properties, capabilities: one(historical.capabilities, profile.capabilities),
+      parameters: one(productionProfile({ legacy: true }).parameters, historical.parameters, profile.parameters), sha256: sha }) };
 }
 
 export function manifestSchema() {

@@ -60,14 +60,17 @@ const mouseDelta = 127;
 const mouseButtons = 3;
 const scanBytes = [1, 2, 4, 6];
 const nativeReadinessMs = 10_000;
+const isoCapabilities = [...capabilities, 'keyboard.iso102'].sort();
+const isoKeyboards = { ...parameters['keyboard'], '32': [...parameters['keyboard']['32'], 'iso102'] };
 
-export function productionProfile({ legacy = false } = {}) {
+export function productionProfile({ legacy = false, iso102 = !legacy } = {}) {
   const entries = Object.entries(parameters['hardDisk']['types']);
   const floppy = parameters['floppy'];
   return structuredClone({
     'id': 'pcx86-2.30-construction-abi3', 'version': 1,
-    'capabilities': capabilities,
+    'capabilities': iso102 ? isoCapabilities : capabilities,
     'parameters': { ...parameters,
+      'keyboard': iso102 ? isoKeyboards : parameters['keyboard'],
       'floppy': legacy ? { ...floppy, 'shapes': legacyFloppyShapes } :
         { ...floppy, 'mediaKiB': Object.keys(floppyShapes).map(Number), 'shapes': floppyShapes,
           'driveMediaKiB': floppyDriveMediaKiB },
@@ -106,8 +109,8 @@ export function constructionProfile() {
   });
 }
 
-export function checkCapabilities(definition) {
-  const unavailable = definition['capabilities'].filter(cap => !capabilities.includes(cap));
+export function checkCapabilities(definition, { iso102 = false } = {}) {
+  const unavailable = definition['capabilities'].filter(cap => !(iso102 ? isoCapabilities : capabilities).includes(cap));
   const fail = (message, part = undefined) => { throw constructionError('capability', 'capability-unavailable', message, part); };
   if (unavailable.length) fail(`Runtime capabilities not compiled for generic construction: ${unavailable.join(', ')}.`);
   const parts = definition['components'];
@@ -126,7 +129,7 @@ export function checkCapabilities(definition) {
     fail('The AT&T floppy switch must select 48 TPI for declared 360 KiB drives.', fdc);
   if (!allowed['cpu'].includes(cpu['model']) || !clockRates[cpu['model']].includes(cpu['hz']))
     fail('The CPU model or clock is not supported on this chipset.', cpu);
-  if (!parameters['keyboard'][width].includes(kbd['model']))
+  if (!(iso102 ? isoKeyboards : parameters['keyboard'])[width].includes(kbd['model']))
     fail('The keyboard is not supported on this chipset.', kbd);
   if (!early && fdc['slots'].length > 2)
     fail('CMOS floppy topology supports only slots A and B.', fdc);
@@ -329,7 +332,7 @@ async function prepare(input, signal, ownsBuffers) {
   const request = dataRecord(input, ['definition', 'firmware', 'media']);
   if (!request) throw constructionError('structure', 'invalid_field', 'Invalid construction request envelope.');
   const definition = await verifyDefinition(request['definition']);
-  checkCapabilities(definition);
+  checkCapabilities(definition, { iso102: ownsBuffers });
   if (signal?.aborted) throw constructionError('device', 'device-readiness', 'Construction was cancelled.');
   const transfer = ownsBuffers ? { seen: new Set(), total: 0 } : undefined;
   const { buffers, checks } = prepareFirmware(definition, request['firmware'], transfer);

@@ -567,6 +567,56 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
     });
   }
 
+  await t.test('ISO 102 Set-1 bytes reach the guest; earlier models reject the extra physical key', async () => {
+    const request = model => {
+      const definition = deskproVideo('vga');
+      part(definition, 'keyboard').model = model;
+      definition.capabilities = requiredCapabilities(definition.components);
+      return requestFor(rehash(definition));
+    };
+    for (const model of ['us84', 'us101']) {
+      assert.deepEqual(await page.evaluate(async input => {
+        const vm = await window.newFrame();
+        await vm.connect();
+        const { effective } = await vm.initialize(input);
+        await vm.command('start');
+        const refused = [];
+        for (const byte of [0x56, 0xd6])
+          refused.push(await vm.command('scan', [byte]).then(() => null, error => error.code));
+        return { model: effective.keyboard.model, refused };
+      }, payload(request(model))), { model, refused: ['invalid-input', 'invalid-input'] });
+    }
+
+    const input = request('iso102');
+    input.media.floppies[0] = { ...floppyMedium(input.definition, 'A', 1200), readOnly: false };
+    const scans = [[0x2b], [0xab], [0x56], [0xd6], [0xe0, 0x48], [0xe0, 0xc8],
+      [0x48], [0xc8], [0x45], [0xc5], [0x56]];
+    const expected = [...scans.flat(), 0xd6];
+    // Poll port 64h and log bytes read from port 60h to DS:1000, then export them through FDC DMA.
+    program(input, [0x31, 0xc0, 0x8e, 0xd8, 0x8e, 0xc0, 0xfc, 0xbf, 0, 0x10,
+      0xb0, 0xae, 0xe6, 0x64, 0xb9, expected.length, 0,
+      0xe4, 0x64, 0xa8, 1, 0x74, 0xfa, 0xe4, 0x60, 0xaa, 0xe2, 0xf5,
+      ...writeFloppySector(0, 0x1c).slice(9)]);
+    const result = await page.evaluate(async ({ input, scans, length }) => {
+      const vm = await window.newFrame();
+      await vm.connect();
+      const { effective } = await vm.initialize(input);
+      await vm.command('start');
+      const refused = await vm.command('scan', [0xe0, 0x56]).then(() => null, error => error.code);
+      for (const scan of scans) await vm.command('scan', scan);
+      await vm.command('releaseAll');
+      for (let i = 0; i < 50; i++) {
+        if ((await vm.command('status')).floppies[0].changed) break;
+        await new Promise(resolve => setTimeout(resolve, 15));
+      }
+      await vm.command('stop');
+      const { exports } = await vm.command('capture');
+      return { model: effective.keyboard.model, refused,
+        scans: exports[0] ? Array.from(new Uint8Array(exports[0].bytes, 0, length)) : null };
+    }, { input: payload(input), scans, length: expected.length });
+    assert.deepEqual(result, { model: 'iso102', refused: 'invalid-input', scans: expected });
+  });
+
   await t.test('native AT PIO busy and XT DMA interrupted writes never yield successful exports', async () => {
     for (const model of ['ibm-at-5170', 'ibm-xt-5160']) {
       const at = model === 'ibm-at-5170';
