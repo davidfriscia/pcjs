@@ -596,7 +596,7 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
     program(input, [0x31, 0xc0, 0x8e, 0xd8, 0x8e, 0xc0, 0xfc, 0xbf, 0, 0x10,
       0xb0, 0xae, 0xe6, 0x64, 0xb9, expected.length, 0,
       0xe4, 0x64, 0xa8, 1, 0x74, 0xfa, 0xe4, 0x60, 0xaa, 0xe2, 0xf5,
-      ...writeFloppySector(0, 0x1c).slice(9)]);
+      0x30, 0xc0, ...writeFloppySector(0, 0x1c).slice(9)]);
     const result = await page.evaluate(async ({ input, scans, length }) => {
       const vm = await window.newFrame();
       await vm.connect();
@@ -606,7 +606,8 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
       for (const scan of scans) await vm.command('scan', scan);
       await vm.command('releaseAll');
       for (let i = 0; i < 50; i++) {
-        if ((await vm.command('status')).floppies[0].changed) break;
+        const status = await vm.command('status');
+        if (status.floppies[0].changed && !status.busy) break;
         await new Promise(resolve => setTimeout(resolve, 15));
       }
       await vm.command('stop');
