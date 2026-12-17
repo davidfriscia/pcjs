@@ -41,6 +41,19 @@ permission to launch any EmuCat configuration.
   frame removal is mandatory. Synchronous browser work can't be forcibly interrupted by a timer;
   parent removal, per-document retirement and deadline checks prevent late results being applied.
 
+- The B5f.5 candidate adds conditional Sound Blaster 2.0 playback and secondary
+  ATAPI CD-ROM. The Sound Blaster has a managed output gain and context independent
+  of the PC Speaker. An in-frame activation control is available when browser
+  autoplay policy blocks playback. Scheduled buffers are retired at pause/reset,
+  Stop and disposal.
+- An optical mount transfers exactly one short-lived `MessagePort`. Native
+  READ(10) requests aligned blocks of at most 31 sectors through that port.
+  The runtime never receives a fetch URL or credentials, and the managed path
+  never enters native remote-image access, capture, or writes. Device resets
+  and replacement invalidate older reads. The sandbox and network policy
+  otherwise remain unchanged.
+
 Excluded hardware remains explicitly unsupported: PCjr/US62, EGA or VGA combined with MDA,
-secondary HDD selection/capture, FPU, Sound Blaster, ATAPI/CD-ROM and external test control. No
-new catalog semantics, implicit OS shutdown, persistence API, or guest snapshot exists.
+secondary HDD selection/capture, FPU and external test control. The optical path
+does not support CD audio, mixed-mode, media writing, or large multi-phase
+packets. No implicit OS shutdown or guest snapshot exists.
