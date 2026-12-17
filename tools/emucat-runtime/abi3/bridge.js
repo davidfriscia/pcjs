@@ -97,6 +97,7 @@ function startProductionBridge(identity, wire) {
         'index': slot['index'], 'constraint': slot['constraint'],
         'selected': slot['selected'] && { ...slot['selected'], 'readOnly': false },
       })) },
+      ...(native['soundblaster'] && { 'soundblaster': native['soundblaster'] }),
     };
   }
   function publicStatus(result) {
@@ -160,7 +161,7 @@ function startProductionBridge(identity, wire) {
       state = 'ready';
       const supported = machine['effective']['operations'].map(command => ({ 'command': command,
         'states': wire['commands'][command]['states'].filter(state => state !== 'transport-ready'),
-        'conditional': command === 'mouse' ? 'peripheral.mouse' : null }));
+        'conditional': command === 'mouse' ? 'peripheral.mouse' : command === 'audio' ? 'audio.soundblaster.sb2' : null }));
       return { 'state': state, 'effective': hardware, 'definitionDigest': definition['digest'], 'operations': supported,
         ...(nvram && { 'nvramCodec': nvramCodec }) };
     }
@@ -188,6 +189,8 @@ function startProductionBridge(identity, wire) {
       return publicDisplay(result);
     case 'screenshot':
       return { 'display': result['display'], 'png': result['png'] };
+    case 'audio':
+      return result;
     case 'exchange': {
       const exports = exportMedia(result, bay);
       const incoming = payload['medium'];

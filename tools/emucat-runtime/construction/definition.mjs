@@ -159,6 +159,8 @@ export function requiredCapabilities(components) {
       caps.add(`hdc.${part['interface']}`);
       caps.add(`disk-table.${part['table']}`);
       break;
+    case 'soundblaster': caps.add('audio.soundblaster.sb2'); break;
+    case 'atapi': caps.add('optical.atapi.secondary-pio'); break;
     default: caps.add(`peripheral.${type}`);
     }
   }
@@ -225,6 +227,11 @@ function semantics(d) {
   group('keyboard', 1);
   const [fdc] = group('fdc', 1), [hdc] = group('hdc', 0, 1);
   const serial = group('serial', 0, 2), parallel = group('parallel', 0, 3), [mouse] = group('mouse', 0, 1);
+  const [soundblaster] = group('soundblaster', 0, 1), [atapi] = group('atapi', 0, 1);
+  if (soundblaster && parallel.some(part => part['adapter'] !== 3))
+    fail('audio_resources', 'The Sound Blaster and parallel adapter both use IRQ 7.', soundblaster);
+  if (atapi && (bus['addressBits'] === 20 || hdc?.['model'] === 'XT'))
+    fail('optical_controller', 'Secondary ATAPI requires an AT-class interface.', atapi);
   const model = board['model'], bank = board[model === 'att6300' ? 'sw2' : 'sw1'];
   if (bank ? ['none', 'tv', 'color', 'mono'][(dip(bank) >> 4) & 3] !== board['monitor'] : model === 'att6300')
     fail('chipset_switches', 'The board monitor must agree with its model-specific DIP bank.', board);

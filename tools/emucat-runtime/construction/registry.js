@@ -2,6 +2,62 @@
 // ISO 102 uses the same native enhanced keyboard; the extra physical key is admitted at the Set-1 boundary.
 const nativeKeyboardModel = model => model === 'iso102' ? 'us101' : model;
 
+function managedSoundOutput() {
+    const Audio = window['AudioContext'] ?? window['webkitAudioContext'];
+    const context = Audio ? new Audio() : null;
+    const gain = context?.['createGain']();
+    if (gain) gain['connect'](context['destination']);
+    const sources = new Set();
+    let resume;
+    const proxy = context && {
+        get 'state'() { return context['state']; },
+        get 'currentTime'() { return context['currentTime']; },
+        'sampleRate': context['sampleRate'],
+        'createBuffer': context['createBuffer'].bind(context),
+        'createBufferSource'() {
+            const source = context['createBufferSource']();
+            return {
+                set 'buffer'(value) { source['buffer'] = value; },
+                'connect': () => source['connect'](gain),
+                'start'(time) {
+                    source['onended'] = () => {
+                        sources.delete(source);
+                        source['disconnect']();
+                    };
+                    source['start'](time);
+                    sources.add(source);
+                },
+            };
+        },
+    };
+    function flush() {
+        for (const source of sources) {
+            source['onended'] = null;
+            source['stop']();
+            source['disconnect']();
+        }
+        sources.clear();
+    }
+    return {
+        proxy,
+        flush,
+        async set(muted, volume) {
+            if (gain) gain['gain']['value'] = muted ? 0 : volume / 100;
+            if (!muted && volume > 0 && context?.['state'] === 'suspended' && !resume) {
+                resume = context['resume']().catch(() => console.warn('Sound Blaster playback was blocked.'))
+                    .finally(() => { resume = undefined; });
+            }
+            if (resume && !muted && volume > 0)
+                await Promise.race([resume, new Promise(resolve => setTimeout(resolve, 150))]);
+            return { 'state': !context ? 'unavailable' : context['state'] === 'running' ? 'running' : 'blocked' };
+        },
+        async close() {
+            flush();
+            if (context && context['state'] !== 'closed') await context['close']();
+        },
+    };
+}
+
 const constructorRegistry = {
     'bus': p => p['addressBits'],
     'cpu': (p, id) => new CPUx86({ 'id': id, 'model': p['model'], 'cycles': p['hz'], 'autoStart': false }),
@@ -38,6 +94,23 @@ const constructorRegistry = {
     'fdc': (p, id) => new FDC({ 'id': id }),
     'hdc': (p, id, plan) => new HDC({ 'id': id, 'type': p['model'],
         'drives': plan.hardDisks[0] ? [{ 'type': plan.hardDisks[0].type }] : [] }),
+    'soundblaster': (p, id, plan) => {
+        const output = plan.soundOutput = managedSoundOutput();
+        const device = new SoundBlaster({ 'id': id, 'model': p['model'], 'port': p['port'],
+            'irq': p['irq'], 'dma': p['dma'], 'volume': 0.5 });
+        const init = device.initBus;
+        device.initBus = function(cmp, bus, cpu, dbg) {
+            const board = cmp.getMachineComponent('ChipSet');
+            const getAudioContext = board.getAudioContext;
+            board.getAudioContext = () => output.proxy;
+            try {
+                init.call(this, cmp, bus, cpu, dbg);
+            } finally {
+                board.getAudioContext = getAudioContext;
+            }
+        };
+        return device;
+    },
 };
 
 let genericDispose;
@@ -66,7 +139,7 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
     if (genericDispose) throw failure('instance-in-use', 'Only one construction may be active per document.');
     genericDispose = dispose;
     let namespace = '', timeout, rejectReadiness, fdcPart, keyboardModel, entries, mouse, mouseSerial, compaqRAM, speaker, executing = false;
-    let displays = [];
+    let displays = [], soundOutput;
     const listeners = new AbortController();
     const held = new Map();
     function release() {
@@ -117,7 +190,11 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
             aborted = false;
             state = 'created';
             genericDispose = undefined;
-            if (audio && audio['state'] !== 'closed') await audio['close']();
+            try {
+                await soundOutput?.close();
+            } finally {
+                if (audio && audio['state'] !== 'closed') await audio['close']();
+            }
         }
     }
     const ensure = () => {
@@ -227,6 +304,7 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
             if (name === 'stop' && state === 'paused') return nativeStatus();
             release();
             operate('pause');
+            soundOutput?.flush();
             return nativeStatus();
         case 'resume':
             operate('resume');
@@ -243,12 +321,16 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
             try {
                 if (compaqRAM) compaqRAM.controller.restore([CompaqController.MAPPINGS.DEFAULT, CompaqController.RAMSETUP.DEFAULT]);
                 operate('reset');
+                soundOutput?.flush();
                 verifyPoweredMemory();
             } catch (error) {
                 await dispose();
                 throw error;
             }
             return nativeStatus();
+        case 'audio':
+            if (!soundOutput) throw failure('invalid-state', 'No dedicated audio output is bound.');
+            return soundOutput.set(payload['muted'], payload['volume']);
         case 'mouse': {
             if (!mouse?.isActive()) throw failure('invalid-state', 'The guest serial mouse is not active.');
             if (!Array.isArray(payload) || payload.length !== 3 || ![...payload].every(Number.isInteger) ||
@@ -365,6 +447,7 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
         fdcPart = find('fdc');
         keyboardModel = find('keyboard')['model'];
         const hdcPart = find('hdc');
+        const soundPart = find('soundblaster');
         const busPart = find('bus');
         plan.floppyTypes = fdcPart['slots'].map(s => s['capacityKiB']);
         plan.listeners = listeners;
@@ -388,6 +471,7 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
                 'ramCPQ' : `part-${part['id']}`;
             const id = `${namespace}.${localId}`;
             const device = constructorRegistry[type](part, id, plan);
+            if (type === 'soundblaster') soundOutput = plan.soundOutput;
             devices.set(type, device);
             local.set(part['id'], device);
         }
@@ -409,6 +493,10 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
         const board = find('chipset');
         const chipset = devices.get('chipset');
         speaker = chipset;
+        const sound = devices.get('soundblaster');
+        if (soundPart && (sound.sModel !== soundPart['model'] || sound.portBase !== soundPart['port'] ||
+            sound.nIRQ !== soundPart['irq'] || sound.nDMA !== soundPart['dma'] || sound.chipset !== chipset))
+            throw failure('bus-initialization', 'Native Sound Blaster resources differ from the definition.', soundPart);
         if (cmp.bus.nBusWidth !== busPart['addressBits'] || cpu.model !== find('cpu')['model'] ||
             cpu.getBaseCyclesPerSecond() !== find('cpu')['hz'] || kbd.model.toLowerCase() !== nativeKeyboardModel(keyboardModel) ||
             chipset.model !== ChipSet.MODELS[board['model']] || chipset.getDIPVideoMonitor() !== monitors[board['monitor']] ||
@@ -512,7 +600,9 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
                     { 'id': part['id'], 'adapter': device.iAdapter, 'port': device.portBase, 'irq': device.nIRQ }),
             'keyboard': keyboardModel,
             'floppy': { 'id': fdcPart['id'], 'slots': fdcPart['slots'], 'selected': floppyTopology },
-            'hardDisk': hardTopology, 'operations': [...operations, ...(mouse ? ['mouse'] : [])],
+            'hardDisk': hardTopology, 'operations': [...operations, ...(mouse ? ['mouse'] : []), ...(sound ? ['audio'] : [])],
+            ...(sound && { 'soundblaster': { 'id': soundPart['id'], 'model': sound.sModel, 'port': sound.portBase,
+                'irq': sound.nIRQ, 'dma': sound.nDMA } }),
         };
         state = 'ready';
         return { 'effective': ownsBuffers ? effective : structuredClone(effective), 'command': command, 'release': release };

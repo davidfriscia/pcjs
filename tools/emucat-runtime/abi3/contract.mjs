@@ -51,7 +51,7 @@ const status = obj({ state: active, running: bool, busy: bool, aborted: bool, ge
   floppies: list(obj({ slot, motor: bool, selected: nullable(selection), changed: bool, uncertain: bool }), 4, 1) });
 const effective = obj({
   components: list(obj({ id: component, type: one('bus', 'cpu', 'chipset', 'ram', 'rom', 'video', 'keyboard',
-    'fdc', 'hdc', 'serial', 'parallel', 'mouse') }), profile.budgets.components, 1),
+    'fdc', 'hdc', 'serial', 'parallel', 'mouse', 'soundblaster') }), profile.budgets.components, 1),
   cpu: obj({ model: one(8086, 8088, 80188, 80286, 80386), hz: int(), running: one(false) }), busWidth: one(20, 24, 32),
   chipset: obj({ id: component, model: one(...Object.keys(profile.parameters.chipsets)),
     monitor: one('none', 'color', 'mono', 'ega', 'vga'), sw1: nullable(text('^[01]{8}$', 8)),
@@ -71,7 +71,8 @@ const effective = obj({
   hardDisk: nullable(obj({ id: component, model: one('XT', 'AT'), interface: one('xt-dma', 'at-pio'), table,
     slots: list(obj({ index: one(0, 1), constraint: nullable(obj({ type: int(0, 35), chs })),
       selected: nullable(hdSelection) }), 2, 2) })),
-});
+  soundblaster: obj({ id: component, model: one('sb2'), port: one(0x220), irq: one(7), dma: one(1) }),
+}, ['soundblaster']);
 const exportRows = list(either(
   obj({ controller: component, slot, id: mediaId, chs, bytes: rawFloppy }),
   obj({ controller: component, slot: one(0), id: mediaId, chs, bytes: rawHardDisk })), 5);
@@ -87,6 +88,7 @@ const stateRules = {
   scan: ['running'], releaseAll: ['ready', 'running', 'paused'], mouse: ['running'],
   display: ['ready', 'running', 'paused'], screenshot: ['ready', 'running', 'paused'],
   exchange: ['ready', 'running', 'paused'], capture: ['paused'], dispose: ['transport-ready', 'ready', 'running', 'paused'],
+  audio: ['ready', 'running', 'paused'],
 };
 const payloads = {
   initialize: obj({ definition: { '$ref': '../construction/fixtures/schema.json', 'x-pcjs-maxBytes': definitionLimit },
@@ -97,9 +99,10 @@ const payloads = {
   mouse: obj({ dx: int(-127, 127), dy: int(-127, 127), buttons: int(0, 3) }),
   display: obj({ display: nullable(component) }), screenshot: obj({ display: nullable(component) }),
   exchange: obj({ controller: component, slot, medium: nullable(floppy) }),
+  audio: obj({ muted: bool, volume: int(0, 100) }),
 };
 const results = {
-  initialize: obj({ state: one('ready'), definitionDigest: sha, effective, operations: list(operation, 14, 13),
+  initialize: obj({ state: one('ready'), definitionDigest: sha, effective, operations: list(operation, 15, 13),
     nvramCodec: one(nvramCodec) }, ['nvramCodec']),
   status: either(obj({ state: one('transport-ready') }), status),
   display,
@@ -108,6 +111,7 @@ const results = {
   exchange: obj({ status, exports: { ...exportRows, maxItems: 1 } }),
   capture: obj({ state: one('disposed'), exports: exportRows, nvram: nullable(nvram) }, ['nvram']),
   dispose: disposed,
+  audio: obj({ state: one('running', 'blocked', 'unavailable') }),
 };
 const codes = {
   structure: ['invalid_field', 'unknown_field', 'unknown_component_type', 'definition_bounds', 'schema_version', 'engine_compatibility'],
@@ -115,7 +119,8 @@ const codes = {
     'chipset_switches', 'address_width', 'address_range', 'invalid_alias', 'memory_overlap', 'firmware_binding',
     'firmware_length', 'required_memory', 'ram_role', 'switch_memory', 'required_bios', 'reset_vector', 'video_rom_route',
     'video_topology', 'video_options', 'video_aperture', 'unclaimed_firmware', 'floppy_slots', 'disk_controller',
-    'required_disk_rom', 'disk_slots', 'disk_geometry', 'peripheral_port', 'component_reference', 'required_capabilities'],
+    'required_disk_rom', 'disk_slots', 'disk_geometry', 'peripheral_port', 'component_reference', 'required_capabilities',
+    'audio_resources', 'optical_controller'],
   integrity: ['digest_mismatch'], capability: ['capability-unavailable'], asset: ['asset-integrity'],
   media: ['media-geometry', 'media-busy', 'capture-unstable', 'nvram-invalid', 'nvram-checksum'],
   device: ['bus-initialization', 'device-readiness', 'display-unavailable', 'input-backpressure', 'native-failure'],
@@ -164,9 +169,11 @@ export function protocolSchema() {
 export function profileSchema() {
   const properties = Object.fromEntries(Object.entries(profile).map(([key, value]) => [key, { const: value }]));
   const historical = productionProfile({ iso102: false });
+  const keyboard = productionProfile({ sound: false });
   return { '$schema': 'https://json-schema.org/draft/2020-12/schema', title: 'PCx86 2.30 ABI 3 capability profile v1',
-    ...obj({ ...properties, capabilities: one(historical.capabilities, profile.capabilities),
-      parameters: one(productionProfile({ legacy: true }).parameters, historical.parameters, profile.parameters), sha256: sha }) };
+    ...obj({ ...properties, capabilities: one(historical.capabilities, keyboard.capabilities, profile.capabilities),
+      parameters: one(productionProfile({ legacy: true }).parameters, historical.parameters, profile.parameters),
+      conditionalOperations: one(historical.conditionalOperations, profile.conditionalOperations), sha256: sha }) };
 }
 
 export function manifestSchema() {

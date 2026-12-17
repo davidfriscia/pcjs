@@ -132,10 +132,12 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
   await page.goto(app);
   await page.evaluate(({ runtime, identity }) => {
     const getNonce = () => [...crypto.getRandomValues(new Uint8Array(16))].map(n => n.toString(16).padStart(2, '0')).join('');
-    window.newFrame = async ({ sandbox = 'allow-scripts allow-same-origin', configuredOrigin = location.origin } = {}) => {
+    window.newFrame = async ({ sandbox = 'allow-scripts allow-same-origin', configuredOrigin = location.origin,
+      audio = false } = {}) => {
       window.vm?.close();
       const iframe = document.createElement('iframe');
       iframe.setAttribute('sandbox', sandbox);
+      if (audio) iframe.allow = 'autoplay';
       iframe.referrerPolicy = 'origin';
       const session = getNonce();
       iframe.src = `${runtime}/runtime.html#${new URLSearchParams({ parentOrigin: configuredOrigin, session })}`;
@@ -214,6 +216,69 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
 
   const pc = fixture('ibm-pc-5150');
   const input = payload(requestFor(pc));
+  await t.test('renders an actual SB2 OPL waveform in the isolated frame and silences it without changing guest registers', async () => {
+    const definition = fixture('deskpro-386');
+    definition.components.push({ id: 'isa-audio', type: 'soundblaster', model: 'sb2',
+      port: 0x220, irq: 7, dma: 1, sourcePath: definition.source.root });
+    definition.capabilities = requiredCapabilities(definition.components);
+    const request = requestFor(rehash(definition));
+    const opl = [[0x20, 1], [0x23, 1], [0x40, 0x18], [0x43, 0],
+      [0x60, 0xf2], [0x63, 0xf2], [0x80, 0x77], [0x83, 0x77], [0xa0, 0x98], [0xb0, 0x31]];
+    program(request, [0xfa, ...opl.flatMap(([reg, value]) =>
+      [0xba, 0x88, 0x03, 0xb0, reg, 0xee, 0x42, 0xb0, value, 0xee]), 0xeb, 0xfe]);
+    await page.addInitScript(({ runtime }) => {
+      if (location.origin !== runtime || !window.AudioContext) return;
+      const create = AudioContext.prototype.createGain;
+      AudioContext.prototype.createGain = function() {
+        const gain = create.call(this), context = this, connect = gain.connect.bind(gain);
+        gain.connect = function(target) {
+          if (target !== context.destination) return connect(target);
+          const analyser = context.createAnalyser();
+          analyser.fftSize = 1024;
+          analyser.connect(target);
+          window.readAudioPeak = () => {
+            const samples = new Float32Array(analyser.fftSize);
+            analyser.getFloatTimeDomainData(samples);
+            return samples.reduce((peak, sample) => Math.max(peak, Math.abs(sample)), 0);
+          };
+          return connect(analyser);
+        };
+        return gain;
+      };
+    }, { runtime });
+    const initialized = await page.evaluate(async (input) => {
+      const vm = await window.newFrame({ audio: true });
+      if (!await vm.connect()) throw Error('Audio frame did not establish the isolated port');
+      return vm.initialize(input);
+    }, payload(request));
+    assert.deepEqual(initialized.effective.soundblaster, {
+      id: 'isa-audio', model: 'sb2', port: 0x220, irq: 7, dma: 1,
+    });
+    assert.equal(initialized.operations.find(({ command }) => command === 'audio').conditional, 'audio.soundblaster.sb2');
+    await page.evaluate(() => {
+      const trigger = document.createElement('button');
+      trigger.textContent = 'Start audio test guest';
+      trigger.onclick = async () => {
+        window.audioActivation = await window.vm.command('audio', { muted: false, volume: 100 });
+        await window.vm.command('start');
+      };
+      document.body.prepend(trigger);
+    });
+    await page.getByText('Start audio test guest', { exact: true }).click();
+    await page.waitForFunction(() => window.audioActivation?.state === 'running');
+    const guest = page.frames().find(frame => frame.url().startsWith(`${runtime}/`));
+    await guest.waitForFunction(() => window.readAudioPeak?.() > 0.02);
+    await page.evaluate(() => window.vm.command('audio', { muted: true, volume: 100 }));
+    await guest.waitForFunction(() => window.readAudioPeak?.() === 0);
+    await page.evaluate(() => window.vm.command('audio', { muted: false, volume: 50 }));
+    await guest.waitForFunction(() => window.readAudioPeak?.() > 0.01);
+    await page.evaluate(() => window.vm.command('pause'));
+    await guest.waitForFunction(() => window.readAudioPeak?.() === 0);
+    await page.evaluate(async () => {
+      await window.vm.command('dispose');
+      document.querySelector('button').remove();
+    });
+  });
   for (const board of ['compaq', 'ibm']) {
     await t.test(`selective NVRAM cold boot with private ${board} firmware and Setup`, {
       skip: !nvramFixtures && 'Set PCJS_ABI3_NVRAM_FIXTURES to private exact-binding inputs',
