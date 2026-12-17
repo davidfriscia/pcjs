@@ -62,14 +62,16 @@ const scanBytes = [1, 2, 4, 6];
 const nativeReadinessMs = 10_000;
 const isoCapabilities = [...capabilities, 'keyboard.iso102'].sort();
 const soundCapability = 'audio.soundblaster.sb2';
+const opticalCapability = 'optical.atapi.secondary-pio';
 const isoKeyboards = { ...parameters['keyboard'], '32': [...parameters['keyboard']['32'], 'iso102'] };
 
-export function productionProfile({ legacy = false, iso102 = !legacy, sound = iso102 } = {}) {
+export function productionProfile({ legacy = false, iso102 = !legacy, sound = iso102, optical = sound } = {}) {
   const entries = Object.entries(parameters['hardDisk']['types']);
   const floppy = parameters['floppy'];
   return structuredClone({
     'id': 'pcx86-2.30-construction-abi3', 'version': 1,
-    'capabilities': sound ? [...isoCapabilities, soundCapability].sort() : iso102 ? isoCapabilities : capabilities,
+    'capabilities': [...(iso102 ? isoCapabilities : capabilities),
+      ...(sound ? [soundCapability] : []), ...(optical ? [opticalCapability] : [])].sort(),
     'parameters': { ...parameters,
       'keyboard': iso102 ? isoKeyboards : parameters['keyboard'],
       'floppy': legacy ? { ...floppy, 'shapes': legacyFloppyShapes } :
@@ -83,7 +85,8 @@ export function productionProfile({ legacy = false, iso102 = !legacy, sound = is
       'screenshotBytes': screenshotBytes, 'physicalFloppySlots': 4, 'physicalHardDiskSlots': 2,
       'nativeReadinessMs': nativeReadinessMs },
     'operations': operations,
-    'conditionalOperations': { 'mouse': 'peripheral.mouse', ...(sound && { 'audio': soundCapability }) },
+    'conditionalOperations': { 'mouse': 'peripheral.mouse', ...(sound && { 'audio': soundCapability }),
+      ...(optical && { 'mountOptical': opticalCapability }) },
     'media': { 'explicitEmptySlots': true, 'floppyReadOnly': true, 'hardDiskWritable': true,
       'exchange': 'floppy-only', 'capture': 'changed-floppies-and-selected-primary-hard-disk',
       'captureState': 'paused', 'terminalCapture': true },
@@ -110,9 +113,10 @@ export function constructionProfile() {
   });
 }
 
-export function checkCapabilities(definition, { iso102 = false, sound = false } = {}) {
+export function checkCapabilities(definition, { iso102 = false, sound = false, optical = false } = {}) {
   const admitted = iso102 ? isoCapabilities : capabilities;
-  const unavailable = definition['capabilities'].filter(cap => !admitted.includes(cap) && !(sound && cap === soundCapability));
+  const unavailable = definition['capabilities'].filter(cap =>
+    !admitted.includes(cap) && !(sound && cap === soundCapability) && !(optical && cap === opticalCapability));
   const fail = (message, part = undefined) => { throw constructionError('capability', 'capability-unavailable', message, part); };
   if (unavailable.length) fail(`Runtime capabilities not compiled for generic construction: ${unavailable.join(', ')}.`);
   const parts = definition['components'];
@@ -334,7 +338,7 @@ async function prepare(input, signal, ownsBuffers) {
   const request = dataRecord(input, ['definition', 'firmware', 'media']);
   if (!request) throw constructionError('structure', 'invalid_field', 'Invalid construction request envelope.');
   const definition = await verifyDefinition(request['definition']);
-  checkCapabilities(definition, { iso102: ownsBuffers, sound: ownsBuffers });
+  checkCapabilities(definition, { iso102: ownsBuffers, sound: ownsBuffers, optical: ownsBuffers });
   if (signal?.aborted) throw constructionError('device', 'device-readiness', 'Construction was cancelled.');
   const transfer = ownsBuffers ? { seen: new Set(), total: 0 } : undefined;
   const { buffers, checks } = prepareFirmware(definition, request['firmware'], transfer);

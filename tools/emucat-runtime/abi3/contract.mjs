@@ -36,6 +36,9 @@ const asset = obj({ use: component, assetId: mediaId, consumer: component,
   originalSha256: sha, decoded: obj({ bytes: int(1, profile.budgets.romBytesPerUse), sha256: sha }),
   buffer: raw(profile.budgets.romBytesPerUse) });
 const selection = obj({ id: mediaId, chs, readOnly: bool });
+const opticalMedia = obj({ id: mediaId, size: int(2048, 1024 ** 3) });
+const opticalRead = obj({ id: int(1), offset: int(0, 1024 ** 3 - 1), length: int(2048, 160 * 1024) });
+const opticalBlock = obj({ id: int(1), bytes: nullable(raw(160 * 1024)) });
 const hdSelection = obj({ id: mediaId, type: int(0, 35), chs, readOnly: one(false) });
 const display = obj({ id: component, adapter: int(), monitor: nullable(int()), mode: nullable(int(-1)),
   address: nullable(int(0, 0xffffffff)), apertureBytes: int(0, 0x20000), width: int(0, 4096), height: int(0, 4096),
@@ -48,10 +51,11 @@ const operation = obj({ command: one(...profile.operations, ...Object.keys(profi
   states: list(active, 4, 1), conditional: nullable(one(...Object.values(profile.conditionalOperations))) });
 const status = obj({ state: active, running: bool, busy: bool, aborted: bool, generation: int(), leds: nullable(int(0, 7)),
   cmos, displays: list(display, 2, 1), activeDisplay: nullable(component), mouseActive: bool,
-  floppies: list(obj({ slot, motor: bool, selected: nullable(selection), changed: bool, uncertain: bool }), 4, 1) });
+  floppies: list(obj({ slot, motor: bool, selected: nullable(selection), changed: bool, uncertain: bool }), 4, 1),
+  optical: obj({ id: nullable(mediaId), reading: bool }) }, ['optical']);
 const effective = obj({
   components: list(obj({ id: component, type: one('bus', 'cpu', 'chipset', 'ram', 'rom', 'video', 'keyboard',
-    'fdc', 'hdc', 'serial', 'parallel', 'mouse', 'soundblaster') }), profile.budgets.components, 1),
+    'fdc', 'hdc', 'serial', 'parallel', 'mouse', 'soundblaster', 'atapi') }), profile.budgets.components, 1),
   cpu: obj({ model: one(8086, 8088, 80188, 80286, 80386), hz: int(), running: one(false) }), busWidth: one(20, 24, 32),
   chipset: obj({ id: component, model: one(...Object.keys(profile.parameters.chipsets)),
     monitor: one('none', 'color', 'mono', 'ega', 'vga'), sw1: nullable(text('^[01]{8}$', 8)),
@@ -72,7 +76,9 @@ const effective = obj({
     slots: list(obj({ index: one(0, 1), constraint: nullable(obj({ type: int(0, 35), chs })),
       selected: nullable(hdSelection) }), 2, 2) })),
   soundblaster: obj({ id: component, model: one('sb2'), port: one(0x220), irq: one(7), dma: one(1) }),
-}, ['soundblaster']);
+  optical: obj({ id: component, interface: one('secondary-pio'),
+    drive: obj({ index: one(0), model: one('pcx86-cdrom'), empty: one('no-medium') }) }),
+}, ['soundblaster', 'optical']);
 const exportRows = list(either(
   obj({ controller: component, slot, id: mediaId, chs, bytes: rawFloppy }),
   obj({ controller: component, slot: one(0), id: mediaId, chs, bytes: rawHardDisk })), 5);
@@ -89,6 +95,7 @@ const stateRules = {
   display: ['ready', 'running', 'paused'], screenshot: ['ready', 'running', 'paused'],
   exchange: ['ready', 'running', 'paused'], capture: ['paused'], dispose: ['transport-ready', 'ready', 'running', 'paused'],
   audio: ['ready', 'running', 'paused'],
+  mountOptical: ['ready', 'running', 'paused'],
 };
 const payloads = {
   initialize: obj({ definition: { '$ref': '../construction/fixtures/schema.json', 'x-pcjs-maxBytes': definitionLimit },
@@ -100,9 +107,10 @@ const payloads = {
   display: obj({ display: nullable(component) }), screenshot: obj({ display: nullable(component) }),
   exchange: obj({ controller: component, slot, medium: nullable(floppy) }),
   audio: obj({ muted: bool, volume: int(0, 100) }),
+  mountOptical: nullable(opticalMedia),
 };
 const results = {
-  initialize: obj({ state: one('ready'), definitionDigest: sha, effective, operations: list(operation, 15, 13),
+  initialize: obj({ state: one('ready'), definitionDigest: sha, effective, operations: list(operation, 16, 13),
     nvramCodec: one(nvramCodec) }, ['nvramCodec']),
   status: either(obj({ state: one('transport-ready') }), status),
   display,
@@ -138,11 +146,12 @@ export const wire = {
     'states': stateRules[name], 'payload': payloads[name] ?? nil, 'result': results[name] ?? status,
   }])),
   'codes': codes, 'error': errorBody,
+  'optical': { 'read': opticalRead, 'block': opticalBlock },
 };
 
 export function protocolSchema() {
   const reference = name => ({ '$ref': `#/$defs/${name}` });
-  const definitions = { ...envelopes, errorBody: wire.error };
+  const definitions = { ...envelopes, errorBody: wire.error, opticalRead, opticalBlock };
   const requests = [], replies = [], commands = {};
   for (const [name, spec] of Object.entries(wire.commands)) {
     const request = `${name}Request`, reply = `${name}Reply`;

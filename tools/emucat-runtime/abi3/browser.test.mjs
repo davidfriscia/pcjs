@@ -254,6 +254,52 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
     assert.deepEqual(initialized.effective.soundblaster, {
       id: 'isa-audio', model: 'sb2', port: 0x220, irq: 7, dma: 1,
     });
+    await t.test('reads a secondary ATAPI sector over a private port and never exports optical media', async () => {
+      const definition = fixture('ibm-at-5170');
+      definition.components.push({ id: 'cdrom', type: 'atapi', interface: 'secondary-pio',
+        drive: { index: 0, model: 'pcx86-cdrom', empty: 'no-medium' }, sourcePath: definition.source.root });
+      definition.capabilities = requiredCapabilities(definition.components);
+      const request = requestFor(rehash(definition));
+      const packet = bytes => [0xba, 0x77, 0x01, 0xb0, 0xa0, 0xee, 0xba, 0x70, 0x01,
+        ...[0, 2, 4, 6, 8, 10].flatMap(index => [0xb8, bytes[index] ?? 0, bytes[index + 1] ?? 0, 0xef])];
+      program(request, [0xfa, ...packet([]),
+        ...packet([0x28, 0, 0, 0x04, 0x93, 0xe0, 0, 0, 1]),
+        0xba, 0x77, 0x01, 0xec, 0xa8, 0x80, 0x75, 0xfb,
+        0xa8, 0x08, 0x74, 0xfe, 0xba, 0x70, 0x01, 0xb9, 0x00, 0x04, 0xed, 0xe2, 0xfd, 0xeb, 0xfe]);
+      const result = await page.evaluate(async (input) => {
+        const vm = await window.newFrame();
+        if (!await vm.connect()) throw Error('Optical frame did not establish the isolated port');
+        const initialized = await vm.initialize(input);
+        const channel = new MessageChannel();
+        const blocks = [];
+        channel.port1.onmessage = ({ data }) => {
+          blocks.push(data);
+          const bytes = new Uint8Array(data.length).fill(0x5a).buffer;
+          channel.port1.postMessage({ id: data.id, bytes }, [bytes]);
+        };
+        const mounted = await vm.command('mountOptical', { id: 'test-disc', size: 650 * 1024 ** 2 },
+          { transfer: [channel.port2] });
+        await vm.command('start');
+        for (let i = 0; i < 80; i++) {
+          const status = await vm.command('status');
+          if (blocks.length && !status.optical.reading) break;
+          if (i === 79) throw Error(`Guest failed to drain the optical packet: ${JSON.stringify(status)}`);
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        const ejected = await vm.command('mountOptical');
+        await vm.command('pause');
+        const captured = await vm.command('capture');
+        channel.port1.close();
+        return { initialized: initialized.effective.optical, mounted: mounted.optical, ejected: ejected.optical,
+          blocks, exports: captured.exports.map(({ id }) => id) };
+      }, payload(request));
+      assert.deepEqual(result.initialized, { id: 'cdrom', interface: 'secondary-pio',
+        drive: { index: 0, model: 'pcx86-cdrom', empty: 'no-medium' } });
+      assert.deepEqual(result.mounted, { id: 'test-disc', reading: false });
+      assert.deepEqual(result.blocks, [{ id: 1, offset: 300000 * 2048, length: 2048 }]);
+      assert.deepEqual(result.ejected, { id: null, reading: false });
+      assert(!result.exports.includes('test-disc'));
+    });
     assert.equal(initialized.operations.find(({ command }) => command === 'audio').conditional, 'audio.soundblaster.sb2');
     await page.evaluate(() => {
       const trigger = document.createElement('button');

@@ -133,6 +133,53 @@ try {
         .replace(geometry, '        if (!exactDriveGeometry && nCylinders) {')
         .replace(infer, 'let diskFormat = exactDriveGeometry ? undefined : DiskAPI.GEOMETRIES[cbDiskData];');
     }
+    if (abi3 && name === 'machines/pcx86/modules/v2/hdc.js') {
+      const readPacket = "        case HDC.ATC.PACKET.COMMAND.READ:       // 0x28";
+      const ataCommand = "        let bCmd = this.regCommand;";
+      const ataReset = "        this.printIO(port, bOut, addrFrom, \"FDR\");";
+      assert.equal(strict.split(readPacket).length, 2, 'Unexpected ATAPI READ(10) dispatch');
+      assert.equal(strict.split(ataCommand).length, 2, 'Unexpected ATA command dispatch');
+      assert.equal(strict.split(ataReset).length, 2, 'Unexpected ATA reset dispatch');
+      strict = strict.replace(ataCommand, `${ataCommand}
+        if (this.emucatManagedOptical) {
+            this.emucatOpticalEpoch = (this.emucatOpticalEpoch || 0) + 1;
+            this.emucatOptical?.cancel();
+            if (![0x08, 0x90, 0xa0, 0xa1, 0xec].includes(bCmd)) {
+                this.regStatus = HDC.ATC.STATUS.READY | HDC.ATC.STATUS.ERROR;
+                this.regError = HDC.ATC.ERROR.CMD_ABORT;
+                this.setATCIRR();
+                return;
+            }
+        }`);
+      strict = strict.replace(ataReset, `${ataReset}
+        if (this.emucatManagedOptical && (bOut & HDC.ATC.FDR.RESET)) {
+            this.emucatOpticalEpoch = (this.emucatOpticalEpoch || 0) + 1;
+            this.emucatOptical?.cancel();
+        }`);
+      strict = strict.replace(readPacket, `${readPacket}
+            if (this.emucatOptical) {
+                lba = getLongBE(2) >>> 0;
+                num = getWordBE(7);
+                limit = num * 2048;
+                const source = this.emucatOptical;
+                const epoch = this.emucatOpticalEpoch;
+                if (!num) return done(false);
+                if (limit > 0xf800 || lba * 2048 > source.size - limit)
+                    return done(false, setSense(HDC.ATC.PACKET.SENSE.ILLEGAL_REQ, 0x21));
+                this.initBuffer(drive, limit);
+                this.regStatus = HDC.ATC.STATUS.BUSY;
+                source.read(lba * 2048, limit).then(bytes => {
+                    if (this.emucatOptical !== source || this.emucatOpticalEpoch !== epoch ||
+                        this.regStatus !== HDC.ATC.STATUS.BUSY) return;
+                    if (!bytes || bytes.byteLength !== limit)
+                        return done(false, setSense(HDC.ATC.PACKET.SENSE.MEDIUM_ERROR, 0x11));
+                    const view = new Uint8Array(bytes);
+                    for (let i = 0; i < limit; i++) setByte(i, view[i]);
+                    done(true);
+                });
+                return;
+            }`);
+    }
     if (original !== strict) await writeFile(join(stage, name), strict);
   }
   let hooks = recipe['engine-hooks.js'].toString();

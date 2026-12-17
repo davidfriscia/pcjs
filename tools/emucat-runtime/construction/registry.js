@@ -94,6 +94,11 @@ const constructorRegistry = {
     'fdc': (p, id) => new FDC({ 'id': id }),
     'hdc': (p, id, plan) => new HDC({ 'id': id, 'type': p['model'],
         'drives': plan.hardDisks[0] ? [{ 'type': plan.hardDisks[0].type }] : [] }),
+    'atapi': (p, id) => {
+        const device = new HDC({ 'id': id, 'type': 'ATAPI', 'drives': [{ 'name': 'CD', 'type': 0 }] });
+        device.emucatManagedOptical = true;
+        return device;
+    },
     'soundblaster': (p, id, plan) => {
         const output = plan.soundOutput = managedSoundOutput();
         const device = new SoundBlaster({ 'id': id, 'model': p['model'], 'port': p['port'],
@@ -139,7 +144,7 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
     if (genericDispose) throw failure('instance-in-use', 'Only one construction may be active per document.');
     genericDispose = dispose;
     let namespace = '', timeout, rejectReadiness, fdcPart, keyboardModel, entries, mouse, mouseSerial, compaqRAM, speaker, executing = false;
-    let displays = [], soundOutput;
+    let displays = [], soundOutput, optical;
     const listeners = new AbortController();
     const held = new Map();
     function release() {
@@ -177,6 +182,7 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
             }
         } finally {
             const audio = speaker?.contextAudio;
+            optical?.emucatOptical?.close();
             if (namespace) {
                 if (cpu) cpu.aTimers.length = 0;
                 for (const component of Component.getComponents(`${namespace}.`) ?? []) component.fnReady = null;
@@ -213,7 +219,18 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
         result['leds'] = cpu.model >= X86.MODEL_80286 ? floppyHooks['screen']()?.['leds'] ?? null : null;
         result['cmos'] = cmosReport();
         if (ownsBuffers) result['mouseActive'] = !!(cpu.flags.running && mouse?.isActive());
+        if (optical) result['optical'] = {
+            'id': optical.emucatOptical?.id ?? null,
+            'reading': !!(optical.emucatOptical &&
+                (optical.regStatus & (HDC.ATC.STATUS.BUSY | HDC.ATC.STATUS.DATA_REQ))),
+        };
         return result;
+    }
+    function opticalBusy() {
+        return optical && !!(optical.regStatus & (HDC.ATC.STATUS.BUSY | HDC.ATC.STATUS.DATA_REQ));
+    }
+    function updateOpticalSlot() {
+        if (optical) optical.mountDisc(0, optical.emucatOptical ? 'private-optical' : '', 'Private CD-ROM');
     }
     function displayState(part, device) {
         return { 'id': part['id'], 'adapter': device.nCard, 'monitor': device.nMonitorType ?? null,
@@ -288,6 +305,7 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
         case 'start':
             try {
                 operate('start', nvram ? () => nvram['restore'](fdc.chipset) : undefined);
+                updateOpticalSlot();
                 // Native Computer logs a component's power exception and can still start the CPU.
                 if (ownsBuffers && Component.getComponents(`${namespace}.`).some(device => !device.flags.initDone))
                     throw failure('bus-initialization', 'A native component did not complete power-on.');
@@ -314,13 +332,14 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
             }
             return nativeStatus();
         case 'reset':
-            if (floppyBusy() || status()['busy'] || aborted || (ownsBuffers && floppyDrives().some(row => row?.['uncertain'])))
+            if (opticalBusy() || floppyBusy() || status()['busy'] || aborted || (ownsBuffers && floppyDrives().some(row => row?.['uncertain'])))
                 throw failure('media-busy', 'Reset would interrupt a disk command or discard an aborted write.');
             if (state !== 'running' && state !== 'paused') throw failure('invalid-state', 'Construction is not powered.');
             release();
             try {
                 if (compaqRAM) compaqRAM.controller.restore([CompaqController.MAPPINGS.DEFAULT, CompaqController.RAMSETUP.DEFAULT]);
                 operate('reset');
+                updateOpticalSlot();
                 soundOutput?.flush();
                 verifyPoweredMemory();
             } catch (error) {
@@ -331,6 +350,13 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
         case 'audio':
             if (!soundOutput) throw failure('invalid-state', 'No dedicated audio output is bound.');
             return soundOutput.set(payload['muted'], payload['volume']);
+        case 'mountOptical':
+            if (!optical) throw failure('invalid-state', 'No secondary ATAPI drive is bound.');
+            if (opticalBusy()) throw failure('media-busy', 'The optical drive is transferring data.');
+            optical.emucatOptical?.close();
+            optical.emucatOptical = payload;
+            updateOpticalSlot();
+            return nativeStatus();
         case 'mouse': {
             if (!mouse?.isActive()) throw failure('invalid-state', 'The guest serial mouse is not active.');
             if (!Array.isArray(payload) || payload.length !== 3 || ![...payload].every(Number.isInteger) ||
@@ -448,6 +474,7 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
         keyboardModel = find('keyboard')['model'];
         const hdcPart = find('hdc');
         const soundPart = find('soundblaster');
+        const opticalPart = find('atapi');
         const busPart = find('bus');
         plan.floppyTypes = fdcPart['slots'].map(s => s['capacityKiB']);
         plan.listeners = listeners;
@@ -463,7 +490,7 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
         const devices = new Map();
         const local = new Map();
         // Computer powers and resets by registration order. ChipSet clears CMOS memory totals before RAM adds them.
-        const first = [find('cpu'), find('chipset')];
+        const first = [find('cpu'), find('chipset'), ...(opticalPart && hdcPart ? [hdcPart] : [])];
         for (const part of [...first, ...parts.filter(part => !first.includes(part))]) {
             const type = part['type'];
             // Native Bus/FPU/Computer IDs are reserved; never turn definition IDs into native role IDs.
@@ -482,6 +509,7 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
         kbd = devices.get('keyboard');
         fdc = devices.get('fdc');
         hdc = devices.get('hdc');
+        optical = devices.get('atapi');
         mouse = devices.get('mouse');
         mouseSerial = mouse && local.get(find('mouse')['serial']);
         compaqRAM = entries.find(row => row.part['role'] === 'compaq-high')?.device;
@@ -541,6 +569,9 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
         if (hdc && (DRIVE_CTRLS[hdc.iDriveCtrl] !== hdcPart['table'] ||
             hdc.aDrives.length !== (hardSelection ? 1 : 0) || hdc.fATAPI))
             throw failure('media-geometry', 'Native hard disk controller differs from the selected topology.', hdcPart);
+        if (optical && (!optical.fATAPI || optical.nInterface !== 1 || optical.chipset !== chipset ||
+            optical.aDrives.length !== 1 || optical.aDrives[0].type !== 0 || optical.aDrives[0].sDiskPath))
+            throw failure('media-geometry', 'Native ATAPI drive differs from the declared empty topology.', opticalPart);
         if (hardSelection) {
             // Native HDC creates a local placeholder when provisioned; replace it only after geometry checks.
             const nativeShape = DRIVE_TYPES[hdc.iDriveCtrl][hardSelection.type];
@@ -600,9 +631,12 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
                     { 'id': part['id'], 'adapter': device.iAdapter, 'port': device.portBase, 'irq': device.nIRQ }),
             'keyboard': keyboardModel,
             'floppy': { 'id': fdcPart['id'], 'slots': fdcPart['slots'], 'selected': floppyTopology },
-            'hardDisk': hardTopology, 'operations': [...operations, ...(mouse ? ['mouse'] : []), ...(sound ? ['audio'] : [])],
+            'hardDisk': hardTopology, 'operations': [...operations, ...(mouse ? ['mouse'] : []), ...(sound ? ['audio'] : []),
+                ...(optical ? ['mountOptical'] : [])],
             ...(sound && { 'soundblaster': { 'id': soundPart['id'], 'model': sound.sModel, 'port': sound.portBase,
                 'irq': sound.nIRQ, 'dma': sound.nDMA } }),
+            ...(optical && { 'optical': { 'id': opticalPart['id'], 'interface': 'secondary-pio',
+                'drive': opticalPart['drive'] } }),
         };
         state = 'ready';
         return { 'effective': ownsBuffers ? effective : structuredClone(effective), 'command': command, 'release': release };

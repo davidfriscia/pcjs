@@ -98,6 +98,7 @@ function startProductionBridge(identity, wire) {
         'selected': slot['selected'] && { ...slot['selected'], 'readOnly': false },
       })) },
       ...(native['soundblaster'] && { 'soundblaster': native['soundblaster'] }),
+      ...(native['optical'] && { 'optical': native['optical'] }),
     };
   }
   function publicStatus(result) {
@@ -109,7 +110,49 @@ function startProductionBridge(identity, wire) {
         if ((row?.['id'] ?? null) !== (slot['selected']?.['id'] ?? null)) throw fault('protocol', 'invalid-response', true);
         return { 'slot': slot['id'], 'motor': result['floppyMotors'][index], 'selected': slot['selected'],
           'changed': row?.['changed'] ?? false, 'uncertain': row?.['uncertain'] ?? false };
-      }) };
+      }), ...(result['optical'] && { 'optical': result['optical'] }) };
+  }
+  function opticalSource(descriptor, reader) {
+    let id = 0, pending, timer, closed = false;
+    function finish(bytes) {
+      clearTimeout(timer);
+      const request = pending;
+      pending = null;
+      request?.resolve(bytes);
+    }
+    reader.onmessage = event => {
+      event.ports.forEach(extra => extra.close());
+      const block = event.data;
+      if (!pending || block?.['id'] !== pending.id) return;
+      finish(!event.ports.length && matchWire(wire['optical']['block'], block) &&
+        block['bytes']?.byteLength === pending.length ? block['bytes'] : null);
+    };
+    reader.onmessageerror = () => finish(null);
+    reader.start();
+    return {
+      id: descriptor['id'], size: descriptor['size'],
+      read(offset, length) {
+        const request = { 'id': ++id, 'offset': offset, 'length': length };
+        if (closed || pending || !matchWire(wire['optical']['read'], request) ||
+            offset % 2048 || length % 2048 || offset > descriptor['size'] - length)
+          return Promise.resolve(null);
+        return new Promise(resolve => {
+          pending = { id, length, resolve };
+          timer = setTimeout(() => finish(null), 8000);
+          try {
+            reader.postMessage(request);
+          } catch {
+            finish(null);
+          }
+        });
+      },
+      cancel: () => finish(null),
+      close() {
+        closed = true;
+        finish(null);
+        reader.close();
+      },
+    };
   }
   function exportMedia(result, bay = undefined) {
     const floppy = hardware['floppy'];
@@ -143,7 +186,7 @@ function startProductionBridge(identity, wire) {
     selection = row['id'];
     guest.replaceChildren(row['canvas']);
   }
-  async function run(name, payload) {
+  async function run(name, payload, reader = undefined) {
     if (name === 'initialize') {
       state = 'initializing';
       const { 'definition': definition, 'firmware': firmware, 'media': media, 'nvram': record } = payload;
@@ -161,7 +204,8 @@ function startProductionBridge(identity, wire) {
       state = 'ready';
       const supported = machine['effective']['operations'].map(command => ({ 'command': command,
         'states': wire['commands'][command]['states'].filter(state => state !== 'transport-ready'),
-        'conditional': command === 'mouse' ? 'peripheral.mouse' : command === 'audio' ? 'audio.soundblaster.sb2' : null }));
+        'conditional': command === 'mouse' ? 'peripheral.mouse' : command === 'audio' ? 'audio.soundblaster.sb2' :
+          command === 'mountOptical' ? 'optical.atapi.secondary-pio' : null }));
       return { 'state': state, 'effective': hardware, 'definitionDigest': definition['digest'], 'operations': supported,
         ...(nvram && { 'nvramCodec': nvramCodec }) };
     }
@@ -170,6 +214,15 @@ function startProductionBridge(identity, wire) {
       return { 'state': 'disposed' };
     }
     if (!machine) return { 'state': 'transport-ready' };
+    if (name === 'mountOptical') {
+      const source = payload && opticalSource(payload, reader);
+      try {
+        return publicStatus(await machine['command'](name, source));
+      } catch (error) {
+        source?.close();
+        throw error;
+      }
+    }
     let nativePayload = payload;
     let bay;
     if (name === 'exchange') {
@@ -209,9 +262,13 @@ function startProductionBridge(identity, wire) {
   async function receive(event) {
     if (!port) return;
     const data = event.data, id = data?.['id'];
-    const end = (code, responseId = id) => errorReply(responseId, fault('protocol', code, true));
-    if (event.ports.length || !matchWire(wire['envelopes']['request'], data)) {
-      event.ports.forEach(extra => extra.close());
+    const closeUnexpected = () => event.ports.forEach(extra => extra.close());
+    const end = (code, responseId = id) => {
+      closeUnexpected();
+      errorReply(responseId, fault('protocol', code, true));
+    };
+    const opticalPort = data?.['command'] === 'mountOptical' && data['payload'] !== null;
+    if (event.ports.length !== (opticalPort ? 1 : 0) || !matchWire(wire['envelopes']['request'], data)) {
       return end('bad-envelope', null);
     }
     if (data['session'] !== session) return end('wrong-session', null);
@@ -221,8 +278,12 @@ function startProductionBridge(identity, wire) {
     const name = data['command'], payload = data['payload'];
     const spec = Object.hasOwn(wire['commands'], name) && wire['commands'][name];
     if (!spec) return end('bad-envelope');
-    if (!spec['states'].includes(state)) return errorReply(id, fault('lifecycle', 'invalid-state'));
-    if (!matchWire(spec['payload'], payload)) {
+    if (!spec['states'].includes(state)) {
+      closeUnexpected();
+      return errorReply(id, fault('lifecycle', 'invalid-state'));
+    }
+    if (!matchWire(spec['payload'], payload) || (opticalPort && payload['size'] % 2048 !== 0)) {
+      closeUnexpected();
       if (name !== 'initialize') return errorReply(id, fault('protocol', 'invalid-input'));
       const fields = spec['payload']['properties'];
       if (payload && Object.hasOwn(payload, 'firmware') && !matchWire(fields['firmware'], payload['firmware']))
@@ -238,7 +299,7 @@ function startProductionBridge(identity, wire) {
     const expire = () => errorReply(id, fault('lifecycle', 'timeout', true));
     timer = setTimeout(expire, ms);
     try {
-      const result = await run(name, payload);
+      const result = await run(name, payload, event.ports[0]);
       if (!port) return;
       if (performance.now() >= deadline) return expire();
       if (!matchWire(spec['result'], result)) return end('invalid-response');
