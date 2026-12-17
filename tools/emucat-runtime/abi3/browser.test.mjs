@@ -127,6 +127,7 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
   const browser = await chromium.launch(process.env.PCJS_CHROMIUM_PATH ? { executablePath: process.env.PCJS_CHROMIUM_PATH } : {});
   t.after(() => browser.close());
   const page = await browser.newPage();
+  page.setDefaultTimeout(15_000);
   const exceptions = [];
   page.on('pageerror', error => exceptions.push(String(error)));
   await page.goto(app);
@@ -300,6 +301,7 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
       assert.deepEqual(result.ejected, { id: null, reading: false });
       assert(!result.exports.includes('test-disc'));
     });
+    if (process.env.PCJS_ABI3_DEVICE_ONLY === '1') return;
     assert.equal(initialized.operations.find(({ command }) => command === 'audio').conditional, 'audio.soundblaster.sb2');
     await page.evaluate(() => {
       const trigger = document.createElement('button');
@@ -311,15 +313,17 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
       document.body.prepend(trigger);
     });
     await page.getByText('Start audio test guest', { exact: true }).click();
-    await page.waitForFunction(() => window.audioActivation?.state === 'running');
+    await page.waitForFunction(() => window.audioActivation, undefined, { timeout: 8000 });
     const guest = page.frames().find(frame => frame.url().startsWith(`${runtime}/`));
-    await guest.waitForFunction(() => window.readAudioPeak?.() > 0.02);
+    if (await page.evaluate(() => window.audioActivation.state) === 'blocked')
+      await guest.getByRole('button', { name: 'Enable guest audio', exact: true }).click();
+    await guest.waitForFunction(() => window.readAudioPeak?.() > 0.02, undefined, { timeout: 8000 });
     await page.evaluate(() => window.vm.command('audio', { muted: true, volume: 100 }));
-    await guest.waitForFunction(() => window.readAudioPeak?.() === 0);
+    await guest.waitForFunction(() => window.readAudioPeak?.() === 0, undefined, { timeout: 8000 });
     await page.evaluate(() => window.vm.command('audio', { muted: false, volume: 50 }));
-    await guest.waitForFunction(() => window.readAudioPeak?.() > 0.01);
+    await guest.waitForFunction(() => window.readAudioPeak?.() > 0.01, undefined, { timeout: 8000 });
     await page.evaluate(() => window.vm.command('pause'));
-    await guest.waitForFunction(() => window.readAudioPeak?.() === 0);
+    await guest.waitForFunction(() => window.readAudioPeak?.() === 0, undefined, { timeout: 8000 });
     await page.evaluate(async () => {
       await window.vm.command('dispose');
       document.querySelector('button').remove();

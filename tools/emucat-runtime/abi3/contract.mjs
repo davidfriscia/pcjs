@@ -39,6 +39,7 @@ const selection = obj({ id: mediaId, chs, readOnly: bool });
 const opticalMedia = obj({ id: mediaId, size: int(2048, 1024 ** 3) });
 const opticalRead = obj({ id: int(1), offset: int(0, 1024 ** 3 - 1), length: int(2048, 160 * 1024) });
 const opticalBlock = obj({ id: int(1), bytes: nullable(raw(160 * 1024)) });
+const playback = obj({ state: one('running', 'blocked', 'unavailable') });
 const hdSelection = obj({ id: mediaId, type: int(0, 35), chs, readOnly: one(false) });
 const display = obj({ id: component, adapter: int(), monitor: nullable(int()), mode: nullable(int(-1)),
   address: nullable(int(0, 0xffffffff)), apertureBytes: int(0, 0x20000), width: int(0, 4096), height: int(0, 4096),
@@ -52,7 +53,7 @@ const operation = obj({ command: one(...profile.operations, ...Object.keys(profi
 const status = obj({ state: active, running: bool, busy: bool, aborted: bool, generation: int(), leds: nullable(int(0, 7)),
   cmos, displays: list(display, 2, 1), activeDisplay: nullable(component), mouseActive: bool,
   floppies: list(obj({ slot, motor: bool, selected: nullable(selection), changed: bool, uncertain: bool }), 4, 1),
-  optical: obj({ id: nullable(mediaId), reading: bool }) }, ['optical']);
+  optical: obj({ id: nullable(mediaId), reading: bool }), audio: playback }, ['optical', 'audio']);
 const effective = obj({
   components: list(obj({ id: component, type: one('bus', 'cpu', 'chipset', 'ram', 'rom', 'video', 'keyboard',
     'fdc', 'hdc', 'serial', 'parallel', 'mouse', 'soundblaster', 'atapi') }), profile.budgets.components, 1),
@@ -119,7 +120,7 @@ const results = {
   exchange: obj({ status, exports: { ...exportRows, maxItems: 1 } }),
   capture: obj({ state: one('disposed'), exports: exportRows, nvram: nullable(nvram) }, ['nvram']),
   dispose: disposed,
-  audio: obj({ state: one('running', 'blocked', 'unavailable') }),
+  audio: playback,
 };
 const codes = {
   structure: ['invalid_field', 'unknown_field', 'unknown_component_type', 'definition_bounds', 'schema_version', 'engine_compatibility'],

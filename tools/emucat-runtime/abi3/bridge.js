@@ -110,7 +110,8 @@ function startProductionBridge(identity, wire) {
         if ((row?.['id'] ?? null) !== (slot['selected']?.['id'] ?? null)) throw fault('protocol', 'invalid-response', true);
         return { 'slot': slot['id'], 'motor': result['floppyMotors'][index], 'selected': slot['selected'],
           'changed': row?.['changed'] ?? false, 'uncertain': row?.['uncertain'] ?? false };
-      }), ...(result['optical'] && { 'optical': result['optical'] }) };
+      }), ...(result['optical'] && { 'optical': result['optical'] }),
+      ...(result['audio'] && { 'audio': result['audio'] }) };
   }
   function opticalSource(descriptor, reader) {
     let id = 0, pending, timer, closed = false;

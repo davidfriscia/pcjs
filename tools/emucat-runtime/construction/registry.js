@@ -8,7 +8,22 @@ function managedSoundOutput() {
     const gain = context?.['createGain']();
     if (gain) gain['connect'](context['destination']);
     const sources = new Set();
-    let resume;
+    const unlock = context && document.createElement('button');
+    let resume, wantsSound = false;
+    const playback = () => ({ 'state': !context ? 'unavailable' : context['state'] === 'running' ? 'running' : 'blocked' });
+    const updateUnlock = () => {
+        if (unlock) unlock.hidden = !wantsSound || playback()['state'] !== 'blocked';
+    };
+    const resumeContext = () => context['resume']().catch(() => console.warn('Sound Blaster playback was blocked.'));
+    if (unlock) {
+        unlock.type = 'button';
+        unlock.id = 'enable-audio';
+        unlock.textContent = 'Enable guest audio';
+        unlock.hidden = true;
+        unlock.onclick = () => { void resumeContext(); };
+        context['addEventListener']('statechange', updateUnlock);
+        document.body.append(unlock);
+    }
     const proxy = context && {
         get 'state'() { return context['state']; },
         get 'currentTime'() { return context['currentTime']; },
@@ -41,18 +56,23 @@ function managedSoundOutput() {
     return {
         proxy,
         flush,
+        playback,
         async set(muted, volume) {
+            wantsSound = !muted && volume > 0;
             if (gain) gain['gain']['value'] = muted ? 0 : volume / 100;
-            if (!muted && volume > 0 && context?.['state'] === 'suspended' && !resume) {
-                resume = context['resume']().catch(() => console.warn('Sound Blaster playback was blocked.'))
+            if (wantsSound && context?.['state'] === 'suspended' && !resume) {
+                resume = resumeContext()
                     .finally(() => { resume = undefined; });
             }
-            if (resume && !muted && volume > 0)
+            if (resume && wantsSound)
                 await Promise.race([resume, new Promise(resolve => setTimeout(resolve, 150))]);
-            return { 'state': !context ? 'unavailable' : context['state'] === 'running' ? 'running' : 'blocked' };
+            updateUnlock();
+            return playback();
         },
         async close() {
             flush();
+            unlock?.remove();
+            context?.['removeEventListener']('statechange', updateUnlock);
             if (context && context['state'] !== 'closed') await context['close']();
         },
     };
@@ -219,6 +239,7 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
         result['leds'] = cpu.model >= X86.MODEL_80286 ? floppyHooks['screen']()?.['leds'] ?? null : null;
         result['cmos'] = cmosReport();
         if (ownsBuffers) result['mouseActive'] = !!(cpu.flags.running && mouse?.isActive());
+        if (soundOutput) result['audio'] = soundOutput.playback();
         if (optical) result['optical'] = {
             'id': optical.emucatOptical?.id ?? null,
             'reading': !!(optical.emucatOptical &&

@@ -12,3 +12,13 @@ html, body, #guest {
     height: 100%;
     image-rendering: pixelated;
 }
+
+#enable-audio {
+    position: absolute;
+    inset: auto auto 0.75rem 0.75rem;
+    padding: 0.375rem 0.75rem;
+    background: #d7d4ca;
+    color: #242424;
+    border: 2px outset #ddd;
+    font: 14px sans-serif;
+}
