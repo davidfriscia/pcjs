@@ -100,7 +100,8 @@ async function serve(handler, cleanup) {
 }
 
 test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
-  skip: !directory && 'Set PCJS_ABI3_TEST_DIR to the packaged ABI 3 integration preview', timeout: 240_000,
+  skip: !directory && 'Set PCJS_ABI3_TEST_DIR to the packaged ABI 3 integration preview',
+  timeout: nvramFixtures ? 600_000 : 240_000,
 }, async t => {
   const manifest = JSON.parse(await readFile(join(directory, 'manifest.json'), 'utf8'));
   const identity = { protocol: 3, adapter: 3, release: manifest.release, profileSha256: manifest.constructionProfile.sha256 };
@@ -343,17 +344,24 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
     assert(!result.exports.includes('test-disc'));
   });
   if (process.env.PCJS_ABI3_DEVICE_ONLY) return;
-  for (const board of ['compaq', 'ibm']) {
-    await t.test(`selective NVRAM cold boot with private ${board} firmware and Setup`, {
+  for (const [board, version] of [['compaq', 1], ['ibm', 1], ['compaq', 2], ['ibm', 2]]) {
+    await t.test(`selective NVRAM cold boot with private ${board} firmware and Setup (v${version})`, {
       skip: !nvramFixtures && 'Set PCJS_ABI3_NVRAM_FIXTURES to private exact-binding inputs',
     }, async () => {
       const request = JSON.parse(await readFile(join(nvramFixtures, `${board}-private-input.json`), 'utf8'));
       const convert = ({ bytes, ...row }) => ({ ...row, ...(Array.isArray(bytes) ? { data: bytes } : { length: bytes }) });
-      const guest = { ...request, media: {
+      const generated = version === 1 ? request : generatedRequestFor({
+        ...request,
+        firmware: request.firmware.map(({ data, ...row }) => ({ ...row, buffer: Uint8Array.from(data).buffer })),
+      });
+      if (version === 2) generated.firmware = generated.firmware.map(({ buffer, ...row }) => ({
+        ...row, data: Array.from(new Uint8Array(buffer)),
+      }));
+      const guest = { ...generated, media: {
         floppies: request.media.floppies.map(row => row && convert(row)),
         hardDisks: request.media.hardDisks.map(row => row && convert(row)),
       } };
-      const recovered = board === 'compaq' && recoveredNvram ?
+      const recovered = version === 1 && board === 'compaq' && recoveredNvram ?
         JSON.parse(await readFile(recoveredNvram, 'utf8')) : null;
       const results = await page.evaluate(async ({ board, guest, unsupported, recovered }) => {
         const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -649,6 +657,40 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
     assert.deepEqual(result.exports, [{ controller: part(d, 'hdc').id, slot: 0, id: 'synthetic-hard',
       chs: [966, 8, 34, 512], size: 134529024, marker: 0x95 }]);
   });
+
+  for (const [drive, capacity] of [[180, 160], [180, 180], [360, 160], [360, 180], [360, 320], [360, 360]]) {
+    await t.test(`generated 5150 ${drive} KiB drive writes and exports exact ${capacity} KiB media`, async () => {
+      const definition = fixture('ibm-pc-5150');
+      const request = requestFor(definition);
+      request.media.floppies[0] = floppyMedium(definition, 'A', capacity);
+      program(request, writeFloppySector(0, 0x1c));
+      const generated = generatedRequestFor(request);
+      part(generated.definition, 'fdc').slots[0].capacityKiB = drive;
+      generated.definition = rehash(generated.definition);
+      const result = await page.evaluate(async input => {
+        const vm = await window.newFrame();
+        await vm.connect();
+        const { effective } = await vm.initialize(input);
+        const { length, marker, ...initial } = input.media.floppies[0];
+        const bytes = new ArrayBuffer(length);
+        const medium = { ...initial, id: 'floppy-replacement', readOnly: false, bytes };
+        await vm.command('exchange', { controller: initial.controller, slot: 'A', medium }, { transfer: [bytes] });
+        await vm.command('start');
+        for (let i = 0; i < 80; i++) {
+          const status = await vm.command('status');
+          if (status.floppies[0].changed && !status.busy) break;
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        await vm.command('stop');
+        const capture = await vm.command('capture');
+        return { effective, exports: capture.exports.map(({ bytes, chs }) => ({
+          chs, length: bytes.byteLength, first: new Uint8Array(bytes)[0],
+        })) };
+      }, payload(generated));
+      assert.equal(result.effective.floppy.slots[0].capacityKiB, drive);
+      assert.deepEqual(result.exports, [{ chs: request.media.floppies[0].chs, length: capacity * 1024, first: 0x42 }]);
+    });
+  }
 
   for (const [model, capacity] of [['cga', 1200], ['ega', 1200], ['vga', 1200], ['vga', 1440]]) {
     await t.test(`DeskPro ${model.toUpperCase()} ${capacity} KiB drive mounts, exchanges and writes 720 KiB media`, async () => {

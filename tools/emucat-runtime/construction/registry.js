@@ -537,8 +537,11 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
 
         // Register every component before the suspended Computer invokes initBus in registration order.
         // ROMs and fonts stay unready until private bytes are mapped below.
+        // An explicit early-board SW1 bypasses the chipset's floppy capacity defaults.
+        // Use the native FDC head override without changing the historical DIP configuration.
+        const floppyDrives = plan.floppyTypes.map(size => size === 180 ? { 'heads': 1 } : size);
         cmp = new Computer({ 'id': `${namespace}.computer`, 'busWidth': devices.get('bus') },
-            { 'id': namespace, 'autoPower': false, 'diagnostics': 0, 'floppyDrives': plan.floppyTypes }, true);
+            { 'id': namespace, 'autoPower': false, 'diagnostics': 0, 'floppyDrives': floppyDrives }, true);
         const board = find('chipset');
         const chipset = devices.get('chipset');
         speaker = chipset;
