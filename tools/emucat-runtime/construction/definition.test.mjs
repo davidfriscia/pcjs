@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { canonicalDefinition, diskGeometry, requiredCapabilities, verifyDefinition } from './definition.mjs';
-import { fixture, part, pc64, rehash, sha } from './test-data.mjs';
+import { fixture, generatedRequestFor, part, pc64, rehash, requestFor, sha } from './test-data.mjs';
 
 const positive = ['ibm-pc-5150', 'ibm-xt-5160', 'ibm-at-5170', 'ibm-xt-ega', 'deskpro-386'];
 const negative = ['pcjr-missing-firmware', 'xt-ambiguous-override', 'xt-unsupported-fpu'];
@@ -14,7 +14,7 @@ const addPorts = (d, type, n) => d.components.push(...Array.from({ length: n }, 
 })));
 
 const invalidCases = [
-  ['version', at, 'schema_version', d => { d.version = 2; }],
+  ['unknown version', at, 'schema_version', d => { d.version = 3; }],
   ['schema ID', at, 'schema_version', d => { d.schema = 'x'; }],
   ['engine baseline', at, 'engine_compatibility', d => { d.engine.revision = d.source.revision; }],
   ['compiler version', at, 'invalid_field', d => { d.source.compiler = '1.0.1'; }],
@@ -126,6 +126,42 @@ for (const [name, base, code, mutate] of invalidCases) test(`contract rejects ${
 test('canonical keys are sorted, only the top-level digest is removed, and arrays retain order', () => {
   assert.equal(canonicalDefinition({ z: [2, 1], a: { digest: 'nested', c: true, b: 'x' }, o: undefined, digest: 'outer' }),
     '{"a":{"b":"x","c":true,"digest":"nested"},"z":[2,1]}');
+});
+
+test('generated graphs retain their own canonical identity and cannot be relabeled as v1', async () => {
+  const legacy = fixture(pc);
+  const { definition } = generatedRequestFor(requestFor(legacy));
+  assert.equal(definition.digest, '122469e73921e5c57035fa12e625fca148d66845131a7a6b6a16ca0f6803be33');
+  assert.notEqual(definition.digest, legacy.digest);
+  assert.equal((await verifyDefinition(definition)).digest, definition.digest);
+  assert.equal((await verifyDefinition(legacy)).digest, legacy.digest);
+  await assert.rejects(verifyDefinition(rehash({ ...definition, version: 1 })), { code: 'unknown_field' });
+  await assert.rejects(verifyDefinition(rehash({ ...legacy, version: 2 })), { code: 'unknown_field' });
+  const reordered = Object.fromEntries(Object.entries(definition).reverse());
+  assert.equal((await verifyDefinition(reordered)).digest, definition.digest);
+  definition.generation.recipe.revision++;
+  await assert.rejects(verifyDefinition(definition), { code: 'digest_mismatch' });
+});
+
+test('v2 is closed, requires normalized firmware, and enforces the common graph rules', async () => {
+  const legacy = fixture(pc);
+  for (const [code, mutate] of [
+    ['unknown_field', d => { d.components[0].sourcePath = legacy.source.root; }],
+    ['unknown_field', d => { d.firmware[0].originalSha256 = 'f'.repeat(64); }],
+    ['invalid_field', d => { delete d.firmware[0].decoded; }],
+    ['invalid_field', d => { d.firmware[0].encoding = 'json'; }],
+    ['invalid_field', d => { d.generation.recipe.revision = 0x80000000; }],
+    ['invalid_field', d => { d.firmware = Array(15).fill(d.firmware[0]); }],
+    ['invalid_field', d => { d.firmware = []; }],
+    ['firmware_length', d => { d.firmware[0].decoded.bytes--; }],
+    ['firmware_binding', d => { d.firmware[0].consumer = 'wrongConsumer'; }],
+    ['reset_vector', d => { d.components.find(p => p.role === 'bios').address = 0xe0000; }],
+    ['required_capabilities', d => { d.capabilities.reverse(); }],
+  ]) {
+    const { definition } = generatedRequestFor(requestFor(legacy));
+    mutate(definition);
+    await assert.rejects(verifyDefinition(rehash(definition)), { code });
+  }
 });
 
 test('preflight bounds depth, width, node count, string length and canonical byte count', async () => {

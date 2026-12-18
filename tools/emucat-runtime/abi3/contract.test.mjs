@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { requiredCapabilities } from '../construction/definition.mjs';
+import { requiredCapabilities, verifyDefinition } from '../construction/definition.mjs';
 import { prepareConstruction, prepareTransferredConstruction, productionProfile } from '../construction/prepare.mjs';
-import { fixture, floppyMedium, part, rehash, requestFor } from '../construction/test-data.mjs';
+import { generatedDefinitionSchema } from '../construction/schema-v2.mjs';
+import { fixture, floppyMedium, generatedRequestFor, part, rehash, requestFor } from '../construction/test-data.mjs';
 import { sha256 } from '../package-runtime.mjs';
 import { manifestSchema, profileSchema, protocolSchema, wire } from './contract.mjs';
 import { canonicalProfile, digestProfile } from './package.mjs';
@@ -18,6 +19,7 @@ test('published schemas follow the live dispatcher and native capabilities', asy
   assert.deepEqual(await read('protocol.schema.json'), protocolSchema());
   assert.deepEqual(await read('profile.schema.json'), profileSchema());
   assert.deepEqual(await read('manifest.schema.json'), manifestSchema());
+  assert.deepEqual(await read('../construction/fixtures/schema-v2.json'), generatedDefinitionSchema());
   const profile = productionProfile();
   assert.deepEqual(Object.keys(wire.commands).sort(),
     ['initialize', ...profile.operations, ...Object.keys(profile.conditionalOperations)].sort());
@@ -60,6 +62,44 @@ test('adapter fixtures materialize the exact v1 request and pin the same profile
   const request = { definition, firmware: assets, media };
   assert(matchWire(wire.commands.initialize.payload, request));
   await prepareTransferredConstruction(request);
+});
+
+test('ABI 3 admits verified normalized uses only with a v2 definition', async () => {
+  const legacy = requestFor(fixture('ibm-pc-5150'));
+  const generated = generatedRequestFor(legacy);
+  const shape = wire.commands.initialize.payload;
+  assert(matchWire(shape, generated));
+  assert(matchWire(shape, legacy));
+  assert(!matchWire(shape, { ...generated, firmware: legacy.firmware }));
+  assert(!matchWire(shape, { ...legacy, firmware: generated.firmware }));
+  await assert.rejects(prepareTransferredConstruction({ ...generated, firmware: legacy.firmware }), { code: 'asset-integrity' });
+  await assert.rejects(prepareTransferredConstruction({ ...legacy, firmware: generated.firmware }), { code: 'asset-integrity' });
+  await assert.rejects(prepareConstruction(generated), { code: 'schema_version' });
+  const row = generated.firmware[0];
+  row.originalSha256 = 'a'.repeat(64);
+  assert.equal((await prepareTransferredConstruction(generated)).buffers.get(row.use), row.buffer);
+  row.assetId = 'synthetic-bios';
+  await assert.rejects(prepareTransferredConstruction(generated), { code: 'asset-integrity' });
+});
+
+test('v2 independently verifies profile constraints and decoded firmware transferred to the runtime', async () => {
+  const generated = generatedRequestFor(requestFor(fixture('ibm-pc-5150')));
+  const row = generated.firmware[0];
+  const original = row.decoded;
+  row.decoded = { ...original, sha256: '0'.repeat(64) };
+  await assert.rejects(prepareTransferredConstruction(generated), { code: 'asset-integrity' });
+  row.decoded = original;
+  new Uint8Array(row.buffer)[0] ^= 1;
+  await assert.rejects(prepareTransferredConstruction(generated), { code: 'asset-integrity' });
+  part(generated.definition, 'cpu').hz = 123;
+  generated.definition = rehash(generated.definition);
+  await assert.rejects(prepareTransferredConstruction(generated), { code: 'capability-unavailable' });
+  const oversized = generatedRequestFor(requestFor(fixture('deskpro-386')));
+  const extended = oversized.definition.components.find(component => component.role === 'extended');
+  oversized.definition.components.push({ ...extended, id: 'extraRam', address: 0x10000000, length: 32 * 1024 ** 2 });
+  oversized.definition = rehash(oversized.definition);
+  await verifyDefinition(oversized.definition);
+  await assert.rejects(prepareTransferredConstruction(oversized), { code: 'capability-unavailable' });
 });
 
 test('720 KiB is a medium size, not a drive size, on both ABI 3 media commands', async () => {

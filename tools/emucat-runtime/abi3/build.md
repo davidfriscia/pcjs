@@ -63,6 +63,19 @@ production mode retains all toolchain guards and emits `buildMode:production`. N
 asserts qualification. Do not reuse preview digests as production pins or claim cross-platform
 reproducibility.
 
+For a dual-version candidate, use a fresh release identifier and output directories in the
+same Windows build and verification commands above. Confirm the new pin and manifest agree on
+`constructionVersions: [1,2]`, and run the compiled tests with
+`PCJS_ABI3_TEST_DIR` pointing at the verified candidate. The same cross-origin Chromium test
+boots v1 and v2 synthetic guests and checks CGA display output, while a separate wire test
+refuses v1 firmware descriptors sent with v2. These checks are not guest qualification.
+
+Synchronize `abi3/protocol.schema.json`, `abi3/manifest.schema.json` and
+`construction/fixtures/schema-v2.json` with the adapter. The v1 schema, profile and historical
+manifest examples remain unchanged. A new archive identity requires exact requalification of
+any historical scopes carried forward; do not copy the existing 44 scope reviews or their
+status to a new archive or v2 definition.
+
 The B5c.2 browser suite exercises native 720 KiB initialize, exchange and last-sector I/O on synthetic
 DeskPro CGA/EGA/VGA guests. These cases do not replace qualification with the authorized firmware,
 media and independent adapter from the intended deployment.

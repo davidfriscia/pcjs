@@ -8,7 +8,8 @@ export function matchWire(rule, value) {
       value.byteLength <= rule['x-pcjs-maxBytes'];
   if (binary === 'Blob')
     return value instanceof Blob && value.type === rule['x-pcjs-mime'] && value.size > 0 && value.size <= rule['x-pcjs-maxBytes'];
-  if (rule['$ref']) return true; // The pinned v1 verifier owns shape, semantics, digest and bounds.
+  // The selected definition verifier owns shape, semantics, digest and bounds.
+  if (rule['$ref']) return value?.['version'] === rule['x-pcjs-definitionVersion'];
   switch (rule['type']) {
   case 'object': {
     if (!value || ![null, Object.prototype].includes(Object.getPrototypeOf(value))) return false;

@@ -1,7 +1,9 @@
-import constructionSchema from './fixtures/schema.json' with { type: 'json' };
+import constructionSchemaV1 from './fixtures/schema.json' with { type: 'json' };
+import constructionSchemaV2 from './fixtures/schema-v2.json' with { type: 'json' };
 
 export const engineBaseline = '3f4b8fb08c8552256623b9ab93916beda1fa375c';
 export const definitionLimit = 128 * 1024;
+export const abi3ConstructionVersions = Object.freeze([1, 2]);
 const ascii = /^[\x20-\x7e]*$/;
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 
@@ -11,7 +13,7 @@ export function constructionError(category, code, message, component = undefined
   error['code'] = code;
   if (component) {
     error['component'] = component['id'];
-    error['sourcePath'] = component['sourcePath'];
+    if (component['sourcePath'] !== undefined) error['sourcePath'] = component['sourcePath'];
   }
   return error;
 }
@@ -194,12 +196,14 @@ function semantics(d) {
   const fail = (code, message, part = undefined) => { throw constructionError('semantics', code, message, part); };
   const { 'components': parts, 'firmware': firmware, 'source': source } = d;
   const groups = new Map(), ids = new Map(), uses = new Map();
-  const closure = source['closure'].map(row => row['path']);
-  if (!closure.includes(source['root']) || !ordered(closure)) fail('source_closure', 'Closure must contain the root and sorted unique paths.');
+  const closure = source?.['closure'].map(row => row['path']);
+  if (closure && (!closure.includes(source['root']) || !ordered(closure)))
+    fail('source_closure', 'Closure must contain the root and sorted unique paths.');
   for (const p of parts) {
     if (ids.has(p['id'])) fail('duplicate_component', 'Component IDs must be unique.', p);
     ids.set(p['id'], p);
-    if (!closure.includes(p['sourcePath'])) fail('source_closure', 'Component source is not in the closure.', p);
+    if (closure && !closure.includes(p['sourcePath']))
+      fail('source_closure', 'Component source is not in the closure.', p);
     if (!groups.has(p['type'])) groups.set(p['type'], []);
     groups.get(p['type']).push(p);
   }
@@ -208,14 +212,14 @@ function semantics(d) {
     uses.set(use['id'], use);
   }
   const keys = new Set();
-  for (const row of d['defaults']) {
+  for (const row of d['defaults'] ?? []) {
     const p = ids.get(row['component']), field = row['field'], key = `${row['component']}:${field}`;
     if (!p || !own(p, field) || ['id', 'type', 'sourcePath'].includes(field) || keys.has(key))
       fail('invalid_provenance', 'Default must name a unique component parameter.', p);
     keys.add(key);
   }
-  if (d['overrides'].some(row => !closure.includes(row['from']) || !closure.includes(row['target']) || !ordered(row['fields'])) ||
-      d['excluded'].some(row => !closure.includes(row['path'])))
+  if (closure && (d['overrides'].some(row => !closure.includes(row['from']) || !closure.includes(row['target']) || !ordered(row['fields'])) ||
+      d['excluded'].some(row => !closure.includes(row['path']))))
     fail('invalid_provenance', 'Override or exclusion refers to invalid paths or fields.');
   function group(type, min, max = min) {
     const members = groups.get(type) ?? [];
@@ -320,7 +324,7 @@ function semantics(d) {
       fail('video_aperture', 'A mapped RAM/ROM region intersects the video aperture.', p);
   }
   for (const use of firmware) {
-    if (!claimed.has(use['id']) || !use['sourcePath'].endsWith(`.${use['format']}`))
+    if (!claimed.has(use['id']) || (closure && !use['sourcePath'].endsWith(`.${use['format']}`)))
       fail('unclaimed_firmware', 'Firmware requires an exact source format and one compatible consumer.', ids.get(use['consumer']));
   }
   const slots = fdc['slots'];
@@ -351,9 +355,13 @@ function semantics(d) {
     fail('required_capabilities', 'Capability list must exactly match sorted component requirements.');
 }
 
-export async function verifyDefinition(input) {
+export async function verifyDefinition(input, versions = abi3ConstructionVersions) {
   const definition = snapshot(input);
-  const issue = structure(constructionSchema, definition);
+  const version = definition?.['version'];
+  const schema = version === 1 ? constructionSchemaV1 : version === 2 ? constructionSchemaV2 : undefined;
+  if (!schema || !versions.includes(version))
+    throw constructionError('structure', 'schema_version', 'Unsupported construction definition version.');
+  const issue = structure(schema, definition);
   if (issue) {
     const [field, index] = issue.path;
     const code = field === 'schema' || field === 'version' ? 'schema_version' :
@@ -361,7 +369,8 @@ export async function verifyDefinition(input) {
     const part = field === 'components' && Number.isInteger(index) ? definition['components'][index] : undefined;
     // Invalid provenance is never echoed to the caller.
     const diagnosticPart = part && /^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(part['id'] ?? '') &&
-      /^machines\/pcx86(?:\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)+\.xml$/.test(part['sourcePath'] ?? '') ? part : undefined;
+      (version === 2 || /^machines\/pcx86(?:\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)+\.xml$/.test(part['sourcePath'] ?? '')) ?
+      (version === 2 ? { 'id': part['id'] } : part) : undefined;
     throw constructionError('structure', code, 'A field is absent, unsupported, or outside the schema bounds.', diagnosticPart);
   }
   const { 'digest': digest, ...content } = definition;

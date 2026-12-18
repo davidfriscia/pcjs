@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { diskGeometry, requiredCapabilities, verifyDefinition } from '../construction/definition.mjs';
 import { checkCapabilities } from '../construction/prepare.mjs';
-import { fixture, floppyMedium, hardMedium, part, rehash, requestFor, sha } from '../construction/test-data.mjs';
+import { fixture, floppyMedium, generatedRequestFor, hardMedium, part, rehash, requestFor, sha } from '../construction/test-data.mjs';
 import { runtimeFiles } from './package.mjs';
 import { wire } from './contract.mjs';
 import { matchWire } from './validate.mjs';
@@ -906,17 +906,35 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
     await page.evaluate(() => window.vm.command('dispose'));
   });
 
-  await t.test('native CGA text output is visible and the PNG contains the same painted screen', async () => {
+  if (manifest.constructionVersions.includes(2)) await t.test('v2 wire rejects v1 firmware descriptors and unsupported versions', async () => {
+    const request = payload(generatedRequestFor(requestFor(pc)));
+    const errors = await page.evaluate(async ({ request, legacy }) => {
+      const failures = [];
+      for (const input of [{ ...request, firmware: legacy.firmware }, { ...request, definition: { ...request.definition, version: 3 } }]) {
+        const vm = await window.newFrame();
+        await vm.connect();
+        failures.push(await vm.initialize(input).then(() => null, error => [error.code, error.terminal]));
+      }
+      return failures;
+    }, { request, legacy: input });
+    assert.deepEqual(errors, [['asset-integrity', true], ['schema_version', true]]);
+  });
+
+  for (const version of manifest.constructionVersions) await t.test(`native CGA text output is visible and the PNG matches (definition v${version})`, async () => {
     const request = requestFor(pc);
     // Select CGA text and fill B800:0000 with characters on a blue background.
     program(request, [0xba, 0xd8, 3, 0xb0, 0x29, 0xee, 0xb8, 0, 0xb8, 0x8e, 0xc0,
       0x31, 0xff, 0xb8, 0x41, 0x1f, 0xb9, 0xd0, 7, 0xfc, 0xf3, 0xab, 0xeb, 0xfe]);
-    await page.evaluate(async input => {
+    const selected = version === 2 ? generatedRequestFor(request) : request;
+    const admitted = await page.evaluate(async input => {
       const vm = await window.newFrame();
       await vm.connect();
-      await vm.initialize(input);
+      const result = await vm.initialize(input);
       await vm.command('start');
-    }, payload(request));
+      return result;
+    }, payload(selected));
+    assert.equal(admitted.definitionDigest, selected.definition.digest);
+    topology(admitted.effective, selected.definition);
     const frame = page.frames().find(frame => frame.url().startsWith(runtime));
     const color = () => {
       const canvas = document.querySelector('#guest canvas');

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
-import { engineBaseline } from '../construction/definition.mjs';
+import { abi3ConstructionVersions, engineBaseline } from '../construction/definition.mjs';
 import { productionProfile } from '../construction/prepare.mjs';
 import { normalizedTar, releasePattern, sha256, toolchain } from '../package-runtime.mjs';
 import { nvramCodec } from './nvram.mjs';
@@ -42,7 +42,8 @@ export function packAbi3(manifest, files) {
   assert.match(manifest.release, /^pcx86-emucat-abi3-/);
   assert.equal(manifest.bridgeProtocol, 3);
   assert.equal(manifest.adapterCompatibility, 3);
-  assert.deepEqual(manifest.constructionVersions, [1]);
+  assert([[1], abi3ConstructionVersions].some(versions =>
+    isDeepStrictEqual(manifest.constructionVersions, versions)), 'Unrecognized construction versions');
   assert([digestProfile(), digestProfile({ sound: false }), digestProfile({ iso102: false }), digestProfile({ legacy: true })].some(profile =>
     isDeepStrictEqual(manifest.constructionProfile, profile)), 'Unrecognized construction profile');
   assert.equal(manifest.constructionProfile.sha256, sha256(canonicalProfile(manifest.constructionProfile)));

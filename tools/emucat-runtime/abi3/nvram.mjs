@@ -14,13 +14,17 @@ async function nvramDigest(definitionDigest, biosSha256, value) {
 }
 
 export async function nvramHooks(definition, firmware, record) {
+    const refuse = code => { throw Object.assign(Error(code), { 'code': code }); };
+    if (definition['version'] === 2) {
+        if (record !== undefined) refuse('nvram-invalid');
+        return null;
+    }
     const definitionDigest = definition['digest'];
     const model = definition['components'].find(part => part['type'] === 'chipset')?.['model'];
     const biosSha256 = firmware.find(part => part['role'] === 'bios')?.['decoded']['sha256'];
     const font = firmware.find(part => part['role'] === 'video-font')?.['decoded']['sha256'];
     const supported = firmware.length === 2 && font === reviewedCga && reviewedNvram.some(
         ([expected, board, bios]) => expected === definitionDigest && board === model && bios === biosSha256);
-    const refuse = code => { throw Object.assign(Error(code), { 'code': code }); };
     if (!supported) {
         if (record !== undefined) refuse('nvram-invalid');
         return null;

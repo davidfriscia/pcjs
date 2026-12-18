@@ -1,4 +1,4 @@
-import { constructionError, definitionLimit, diskGeometry, engineBaseline, same, sha256Bytes, verifyDefinition } from './definition.mjs';
+import { abi3ConstructionVersions, constructionError, definitionLimit, diskGeometry, engineBaseline, same, sha256Bytes, verifyDefinition } from './definition.mjs';
 
 const capabilities = [
   'pcx86.v2', 'cpu.8086', 'cpu.8088', 'cpu.80188', 'cpu.80286', 'cpu.80386', 'bus.20', 'bus.24', 'bus.32',
@@ -209,6 +209,7 @@ function dataRows(value, length) {
 
 const hash = value => typeof value === 'string' && value.length === 64 && /^[a-f0-9]{64}$/.test(value);
 const mediaId = value => typeof value === 'string' && value.length > 0 && value.length <= 48 && !/[^a-z0-9-]/.test(value);
+const firmwareId = value => typeof value === 'string' && value.length === 67 && /^fw-[a-f0-9]{64}$/.test(value);
 const arrayBufferLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get;
 const arrayBufferResizable = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'resizable')?.get;
 
@@ -232,6 +233,7 @@ function assetFailure(message) {
 }
 
 function prepareFirmware(definition, provided, transfer) {
+  const generated = definition['version'] === 2;
   const required = definition['firmware'];
   const rows = dataRows(provided, required.length);
   if (!rows) assetFailure('Missing or unexpected firmware buffers.');
@@ -240,16 +242,19 @@ function prepareFirmware(definition, provided, transfer) {
   const buffers = new Map(), checks = [];
   let total = 0;
   for (const row of rows) {
-    const asset = dataRecord(row, ['use', 'assetId', 'consumer', 'role', 'sourcePath', 'sourceRevision',
-      'format', 'originalSha256', 'decoded', 'buffer']);
+    const asset = dataRecord(row, generated ?
+      ['use', 'assetId', 'consumer', 'role', 'encoding', 'originalSha256', 'decoded', 'buffer'] :
+      ['use', 'assetId', 'consumer', 'role', 'sourcePath', 'sourceRevision', 'format', 'originalSha256', 'decoded', 'buffer']);
     const decoded = dataRecord(asset?.['decoded'], ['bytes', 'sha256']);
     const id = asset?.['use'];
     const use = uses.get(id);
-    if (!use || buffers.has(id) || !mediaId(asset['assetId']) || !decoded ||
+    if (!use || buffers.has(id) || !decoded ||
         !hash(decoded['sha256']) || !hash(asset['originalSha256']) ||
-        asset['sourceRevision'] !== definition['source']['revision'] ||
-        ['consumer', 'role', 'sourcePath', 'format'].some(key => asset[key] !== use[key]) ||
-        (use['originalSha256'] && asset['originalSha256'] !== use['originalSha256']) ||
+        asset['consumer'] !== use['consumer'] || asset['role'] !== use['role'] ||
+        (generated ? !firmwareId(asset['assetId']) || asset['encoding'] !== use['encoding'] :
+          !mediaId(asset['assetId']) || asset['sourceRevision'] !== definition['source']['revision'] ||
+          ['sourcePath', 'format'].some(key => asset[key] !== use[key]) ||
+          (use['originalSha256'] && asset['originalSha256'] !== use['originalSha256'])) ||
         (use['decoded'] && decoded['sha256'] !== use['decoded']['sha256']))
       assetFailure('Firmware authorization does not match the required use.');
     const part = parts.get(use['consumer']);
@@ -337,7 +342,7 @@ export function prepareTransferredConstruction(input, signal = undefined) {
 async function prepare(input, signal, ownsBuffers) {
   const request = dataRecord(input, ['definition', 'firmware', 'media']);
   if (!request) throw constructionError('structure', 'invalid_field', 'Invalid construction request envelope.');
-  const definition = await verifyDefinition(request['definition']);
+  const definition = await verifyDefinition(request['definition'], ownsBuffers ? abi3ConstructionVersions : [1]);
   checkCapabilities(definition, { iso102: ownsBuffers, sound: ownsBuffers, optical: ownsBuffers });
   if (signal?.aborted) throw constructionError('device', 'device-readiness', 'Construction was cancelled.');
   const transfer = ownsBuffers ? { seen: new Set(), total: 0 } : undefined;

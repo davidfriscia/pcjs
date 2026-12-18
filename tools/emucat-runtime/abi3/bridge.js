@@ -286,10 +286,14 @@ function startProductionBridge(identity, wire) {
     if (!matchWire(spec['payload'], payload) || (opticalPort && payload['size'] % 2048 !== 0)) {
       closeUnexpected();
       if (name !== 'initialize') return errorReply(id, fault('protocol', 'invalid-input'));
-      const fields = spec['payload']['properties'];
-      if (payload && Object.hasOwn(payload, 'firmware') && !matchWire(fields['firmware'], payload['firmware']))
+      const version = payload?.['definition']?.['version'];
+      const fields = spec['payload']['anyOf'].find(branch =>
+        branch['properties']['definition']['x-pcjs-definitionVersion'] === version)?.['properties'];
+      if (!fields && payload && Object.hasOwn(payload, 'definition'))
+        return errorReply(id, fault('structure', 'schema_version', true));
+      if (fields && Object.hasOwn(payload, 'firmware') && !matchWire(fields['firmware'], payload['firmware']))
         return errorReply(id, fault('asset', 'asset-integrity', true));
-      if (payload && Object.hasOwn(payload, 'media') && !matchWire(fields['media'], payload['media']))
+      if (fields && Object.hasOwn(payload, 'media') && !matchWire(fields['media'], payload['media']))
         return errorReply(id, fault('media', 'media-geometry', true));
       return errorReply(id, fault('structure', 'invalid_field', true));
     }

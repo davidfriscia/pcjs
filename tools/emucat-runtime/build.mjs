@@ -10,7 +10,7 @@ import {
 import { wire } from './abi3/contract.mjs';
 import { nvramCodec } from './abi3/nvram.mjs';
 import { digestProfile, packAbi3, runtimeFiles } from './abi3/package.mjs';
-import { engineBaseline } from './construction/definition.mjs';
+import { abi3ConstructionVersions, engineBaseline } from './construction/definition.mjs';
 
 const root = fileURLToPath(new URL('./', import.meta.url));
 const repo = resolve(root, '..', '..');
@@ -32,7 +32,7 @@ const releaseBuild = mode === '--release' || abi3Release;
 assert(process.argv.length === 5 &&
   (generic || ['--preview', '--release'].includes(mode)) && releasePattern.test(release),
   'Usage: npm run build -- <mode> pcx86-emucat-<version> <new-output-directory>');
-const constructionFiles = ['construction/fixtures/schema.json', 'construction/definition.mjs',
+const constructionFiles = ['construction/fixtures/schema.json', 'construction/fixtures/schema-v2.json', 'construction/definition.mjs',
   'construction/prepare.mjs', 'construction/registry.js'];
 if (abi3) recipeFiles.push(...constructionFiles, ...['bridge.js', 'contract.mjs', 'nvram.mjs', 'package.mjs', 'runtime.html', 'validate.mjs']
   .map(name => `abi3/${name}`));
@@ -184,7 +184,7 @@ try {
   }
   let hooks = recipe['engine-hooks.js'].toString();
   if (generic) {
-    const [schema, definition, preparation, harness] = await Promise.all(constructionFiles.map(name =>
+    const [schemaV1, schemaV2, definition, preparation, harness] = await Promise.all(constructionFiles.map(name =>
       abi3 ? recipe[name].toString() : readFile(join(root, name), 'utf8')));
     const end = '\n})();';
     const stripModules = source => source.replace(/^import .*;\r?\n|^export /gm, '');
@@ -203,7 +203,8 @@ try {
         `\nstartProductionBridge(JSON.parse(${JSON.stringify(JSON.stringify(identity))}), JSON.parse(${JSON.stringify(JSON.stringify(wire))}));`;
     }
     assert.equal(hooks.split(end).length, 2, 'Unexpected engine hook closure');
-    hooks = hooks.replace(end, () => `\nconst constructionSchema = JSON.parse(${JSON.stringify(schema)});\n${javascript}\n${registry}${end}`);
+    hooks = hooks.replace(end, () => `\nconst constructionSchemaV1 = JSON.parse(${JSON.stringify(schemaV1)});\n` +
+      `const constructionSchemaV2 = ${abi3 ? `JSON.parse(${JSON.stringify(schemaV2)})` : 'undefined'};\n${javascript}\n${registry}${end}`);
   }
   await writeFile(join(stage, hook),
     'function parseEmuCatJSON(s) { return JSON.parse(s[0] === "(" && s.endsWith(")") ? s.slice(1, -1) : s); }\n' + hooks);
@@ -246,7 +247,7 @@ try {
       [name, { size: files[name].length, sha256: sha256(files[name]) }]));
     const result = abi3 ? {
       schemaVersion: 3, engine: 'pcx86', engineVersion: '2.30', engineBaseline, sourceRepository: 'davidfriscia/pcjs', sourceCommit,
-      release, bridgeProtocol: 3, adapterCompatibility: 3, constructionVersions: [1], constructionProfile: digestProfile(),
+      release, bridgeProtocol: 3, adapterCompatibility: 3, constructionVersions: abi3ConstructionVersions, constructionProfile: digestProfile(),
       nvramCodec,
       buildMode: abi3Preview ? 'integration-preview' : 'production',
       toolchain: abi3Preview ? { ...toolchain, node: process.versions.node, npm: npmVersion,

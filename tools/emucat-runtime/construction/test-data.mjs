@@ -57,6 +57,22 @@ export function requestFor(definition) {
     media: { floppies: part(definition, 'fdc').slots.map(() => null), hardDisks: part(definition, 'hdc') ? [null, null] : [] } };
 }
 
+export function generatedRequestFor({ definition, firmware, media }) {
+  const { schema, engine, components, capabilities } = definition;
+  return {
+    definition: rehash({
+      schema, version: 2, engine, generation: { kind: 'board-recipe', recipe: { id: 'synthetic-board', revision: 1 } },
+      components: components.map(({ sourcePath, ...component }) => component),
+      firmware: firmware.map(({ use, consumer, role, decoded }) =>
+        ({ id: use, consumer, role, required: true, encoding: 'raw', decoded })),
+      capabilities,
+    }),
+    firmware: firmware.map(({ use, consumer, role, originalSha256, decoded, buffer }) =>
+      ({ use, assetId: `fw-${sha(`raw:${decoded.sha256}`)}`, consumer, role, encoding: 'raw', originalSha256, decoded, buffer })),
+    media,
+  };
+}
+
 export function hardMedium(definition) {
   const hdc = part(definition, 'hdc');
   const { type: driveType, chs } = hdc.slots[0].constraint;

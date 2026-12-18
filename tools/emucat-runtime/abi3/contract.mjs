@@ -1,4 +1,4 @@
-import { definitionLimit } from '../construction/definition.mjs';
+import { abi3ConstructionVersions, definitionLimit } from '../construction/definition.mjs';
 import { productionProfile } from '../construction/prepare.mjs';
 import { nvramCodec } from './nvram.mjs';
 
@@ -31,10 +31,14 @@ const floppy = obj({ id: mediaId, controller: component, slot, capacityKiB: one(
   readOnly: bool, bytes: rawFloppy });
 const hardDisk = obj({ id: mediaId, controller: component, slot: one(0), table, driveType: int(0, 35), chs, bytes: rawHardDisk });
 const romRole = one(...profile.parameters.rom.roles);
-const asset = obj({ use: component, assetId: mediaId, consumer: component,
-  role: one(...romRole.enum, 'video-font'), sourcePath: path, sourceRevision: commit, format: one('json5', 'json', 'bin', 'rom'),
+const assetUses = { use: component, consumer: component, role: one(...romRole.enum, 'video-font') };
+const assetBytes = {
   originalSha256: sha, decoded: obj({ bytes: int(1, profile.budgets.romBytesPerUse), sha256: sha }),
-  buffer: raw(profile.budgets.romBytesPerUse) });
+  buffer: raw(profile.budgets.romBytesPerUse),
+};
+const asset = obj({ ...assetUses, assetId: mediaId, sourcePath: path, sourceRevision: commit,
+  format: one('json5', 'json', 'bin', 'rom'), ...assetBytes });
+const generatedAsset = obj({ ...assetUses, assetId: text('^fw-[a-f0-9]{64}$', 67), encoding: one('raw'), ...assetBytes });
 const selection = obj({ id: mediaId, chs, readOnly: bool });
 const opticalMedia = obj({ id: mediaId, size: int(2048, 1024 ** 3) });
 const opticalRead = obj({ id: int(1), offset: int(0, 1024 ** 3 - 1), length: int(2048, 160 * 1024) });
@@ -98,11 +102,14 @@ const stateRules = {
   audio: ['ready', 'running', 'paused'],
   mountOptical: ['ready', 'running', 'paused'],
 };
+const media = obj({ floppies: list(nullable(floppy), 4, 1), hardDisks: list(nullable(hardDisk), 2) });
+const initialize = (version, file, firmware) => obj({
+  definition: { '$ref': `../construction/fixtures/${file}`, 'x-pcjs-maxBytes': definitionLimit, 'x-pcjs-definitionVersion': version },
+  firmware, media, nvram,
+}, ['nvram']);
 const payloads = {
-  initialize: obj({ definition: { '$ref': '../construction/fixtures/schema.json', 'x-pcjs-maxBytes': definitionLimit },
-    firmware: list(asset, profile.budgets.declaredFirmwareUses), media: obj({
-      floppies: list(nullable(floppy), 4, 1), hardDisks: list(nullable(hardDisk), 2),
-    }), nvram }, ['nvram']),
+  initialize: either(initialize(1, 'schema.json', list(asset, profile.budgets.declaredFirmwareUses)),
+    initialize(2, 'schema-v2.json', list(generatedAsset, profile.budgets.effectiveFirmwareUses, 1))),
   scan: { ...list(int(0, 255), 6, 1), anyOf: profile.input.scanLengths.map(length => ({ minItems: length, maxItems: length })) },
   mouse: obj({ dx: int(-127, 127), dy: int(-127, 127), buttons: int(0, 3) }),
   display: obj({ display: nullable(component) }), screenshot: obj({ display: nullable(component) }),
@@ -192,7 +199,8 @@ export function manifestSchema() {
   return { '$schema': 'https://json-schema.org/draft/2020-12/schema', title: 'PCx86 runtime manifest 3',
     ...obj({ schemaVersion: one(3), engine: one('pcx86'), engineVersion: one('2.30'),
       engineBaseline: one('3f4b8fb08c8552256623b9ab93916beda1fa375c'), sourceRepository: one('davidfriscia/pcjs'),
-      sourceCommit: commit, release, bridgeProtocol: one(3), adapterCompatibility: one(3), constructionVersions: list(one(1), 1, 1),
+      sourceCommit: commit, release, bridgeProtocol: one(3), adapterCompatibility: one(3),
+      constructionVersions: one([1], abi3ConstructionVersions),
       constructionProfile: { '$ref': './profile.schema.json' },
       buildMode: one('integration-preview', 'production'),
       toolchain: obj({ node: version, npm: version, platform: one('linux-x64', 'win32-x64'), java: version,

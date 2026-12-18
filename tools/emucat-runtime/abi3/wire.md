@@ -1,14 +1,15 @@
 # PCx86 production bridge ABI 3
 
-**Implemented for the Linux integration preview. Not a qualified or published production release.**
+**This contract describes the implementation, not release or guest qualification.**
 This is the wire contract for a PCx86 **2.30** bridge (`protocol:3`), adapter (`adapter:3`),
-Machine Construction Definition **v1**, and a separately pinned capability profile. The first three
-version numbers are not interchangeable with the profile version, source commit or historical
-engine baseline. No downgrade, ABI 2 selector, or change to v1 is permitted.
+Machine Construction Definition **v1 or v2**, and a separately pinned capability profile.
+Definition versions are independent of protocol, adapter, profile version, source commit, and
+historical engine baseline. No downgrade, ABI 2 selector, or change to v1 is permitted.
 
 The normative machine-readable contracts are [protocol](protocol.schema.json),
-[manifest](manifest.schema.json), [profile](profile.schema.json), and the unchanged
-[v1 definition schema](../construction/fixtures/schema.json). Use the command-specific
+[manifest](manifest.schema.json), [profile](profile.schema.json), the unchanged
+[v1 definition schema](../construction/fixtures/schema.json), and the
+[v2 definition schema](../construction/fixtures/schema-v2.json). Use the command-specific
 `x-pcjs-commands` entries when validating replies; a success envelope does not repeat the command.
 `x-pcjs-type` denotes a structured-clone value, not a JSON object or base64 string:
 `ArrayBuffer` is fixed, nonempty and at most `x-pcjs-maxBytes`; `Blob` is nonempty, has exactly
@@ -28,6 +29,9 @@ extra whitespace, BOM or newline. The profile contains printable ASCII and safe 
 digest is not a signature; trust is rooted in a pin obtained outside the runtime document.
 The profile schema recognizes the exact original and B5c.2 parameter sets under version 1.
 Always pair with the digest belonging to the selected archive; the two profiles are not interchangeable.
+Read `constructionVersions` from the authenticated manifest: `[1]` is v1-only; `[1,2]` supports
+both under ABI 3. Refuse an unsupported `definition.version` before loading a frame; do not
+relabel or retry as another version. Ready/connect are unchanged and do not advertise versions.
 
 1. Create a fresh sandboxed document at the exact pinned runtime URL. Set `referrerPolicy="origin"`,
    `sandbox="allow-scripts allow-same-origin"`, and `tabIndex=-1`. Include a fragment with exactly two
@@ -110,18 +114,29 @@ write stability from motor state or from `generation` alone.
 
 ## Private data and ownership
 
-`definition` is the complete v1 object, never a path, string or loader. The runtime validates
-v1 shape, semantics and canonical SHA-256, then enforces the same capabilities it publishes.
-The maximum canonical v1 input is 131,072 bytes including digest. Additional v1 limits apply
-(48 components, 16 firmware uses, depth 12, 16,384 values, bounded strings and arrays).
+`definition` is the complete versioned object, never a path, string or loader. The runtime
+dispatches by explicit `version`, validates that version's closed shape and canonical SHA-256,
+checks the common graph constraints and enforces the same capability profile. V1 retains its
+Git/XML provenance. V2 uses `{kind:"board-recipe",recipe:{id,revision}}` under `generation`,
+omits Git/XML fields, and declares per-use `encoding:"raw"` and exact `decoded:{bytes,sha256}`.
+The canonical definition limit is 131,072 bytes including its top-level digest; canonical SHA-256
+excludes only that field. Both versions have at most 48 components, depth 12, 16,384 values and
+bounded strings and arrays. V1 declares at most 16 firmware uses; v2 declares 1–14.
 
 `firmware` contains exactly one row for each required case-sensitive use; row order is not
-significant. Each is `{use,assetId,consumer,role,sourcePath,sourceRevision,format,originalSha256,decoded:{bytes,sha256},buffer}`.
+significant. In v1 each is `{use,assetId,consumer,role,sourcePath,sourceRevision,format,originalSha256,decoded:{bytes,sha256},buffer}`.
 `sourcePath` is PCjs repository provenance, never a load target. The descriptor must match the
 definition exactly, including known original/decoded digest metadata and source revision. The runtime
 recomputes the decoded SHA-256 and length; it **cannot** hash original bytes not sent or authenticate
 the application's asset library. The adapter must reconcile immutable authorization, hash originals,
 decode safely (no JS evaluation), and hash decoded bytes before transfer. No fallback.
+
+In v2 each row is `{use,assetId,consumer,role,encoding:"raw",originalSha256,decoded:{bytes,sha256},buffer}`.
+`assetId` must be `fw-` followed by 64 lowercase hexadecimal digits. This is an application asset
+identity, independent of the selected original's `originalSha256`. The exact use, consumer, role,
+decoded size and digest must match the v2 declaration and the received fixed buffer; the adapter
+authenticates the asset and selected original. No legacy descriptors or source metadata are accepted.
+V2 has no reviewed NVRAM binding; it must not be sent a record and does not advertise an NVRAM codec.
 
 `media` is `{floppies,hardDisks}` in physical order, with one explicit `null` or selection per declared
 slot; `[]` for `hardDisks` only when there is no HDC. A floppy selection is
