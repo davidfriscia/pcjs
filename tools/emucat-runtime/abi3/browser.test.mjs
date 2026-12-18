@@ -43,6 +43,17 @@ function writeFloppySector(drive, dor, [cylinder, head, sector] = [0, 0, 1]) {
     0xba, 0xf4, 3, 0xec, 0x24, 0xc0, 0x3c, 0xc0, 0x75, 0xf9, 0x42, ...Array(7).fill(0xec), 0xeb, 0xfe];
 }
 
+function bootFromFloppy() {
+  // Read A: sector 1 into 0000:7C00 using the native FDC/DMA and transfer control to it.
+  return [0x31, 0xc0, 0xe6, 0x0c, 0xe6, 0x04, 0xb0, 0x7c, 0xe6, 0x04,
+    0xb0, 0xff, 0xe6, 0x05, 0xb0, 1, 0xe6, 0x05, 0x30, 0xc0, 0xe6, 0x81,
+    0xb0, 0x46, 0xe6, 0x0b, 0xb0, 2, 0xe6, 0x0a,
+    0xba, 0xf2, 3, 0xb0, 0x1c, 0xee, 0xba, 0xf5, 3,
+    ...[0x46, 0, 0, 0, 1, 2, 1, 0x2a, 0xff].flatMap(value => [0xb0, value, 0xee]),
+    0xba, 0xf4, 3, 0xec, 0x24, 0xc0, 0x3c, 0xc0, 0x75, 0xf9, 0x42, ...Array(7).fill(0xec),
+    0xea, 0x00, 0x7c, 0x00, 0x00];
+}
+
 function deskproVideo(model) {
   const definition = fixture('deskpro-386');
   if (model !== 'vga') {
@@ -659,20 +670,23 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
   });
 
   for (const [drive, capacity] of [[180, 160], [180, 180], [360, 160], [360, 180], [360, 320], [360, 360]]) {
-    await t.test(`generated 5150 ${drive} KiB drive writes and exports exact ${capacity} KiB media`, async () => {
+    await t.test(`generated 5150 ${drive} KiB drive boots, writes and exports exact ${capacity} KiB media`, async () => {
       const definition = fixture('ibm-pc-5150');
       const request = requestFor(definition);
       request.media.floppies[0] = floppyMedium(definition, 'A', capacity);
-      program(request, writeFloppySector(0, 0x1c));
+      program(request, bootFromFloppy());
+      const boot = writeFloppySector(0, 0x1c, [0, 0, 2]);
       const generated = generatedRequestFor(request);
       part(generated.definition, 'fdc').slots[0].capacityKiB = drive;
       generated.definition = rehash(generated.definition);
-      const result = await page.evaluate(async input => {
+      const result = await page.evaluate(async ({ input, boot }) => {
         const vm = await window.newFrame();
         await vm.connect();
         const { effective } = await vm.initialize(input);
         const { length, marker, ...initial } = input.media.floppies[0];
         const bytes = new ArrayBuffer(length);
+        new Uint8Array(bytes).set(boot);
+        new Uint8Array(bytes).set([0x55, 0xaa], 510);
         const medium = { ...initial, id: 'floppy-replacement', readOnly: false, bytes };
         await vm.command('exchange', { controller: initial.controller, slot: 'A', medium }, { transfer: [bytes] });
         await vm.command('start');
@@ -684,11 +698,12 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
         await vm.command('stop');
         const capture = await vm.command('capture');
         return { effective, exports: capture.exports.map(({ bytes, chs }) => ({
-          chs, length: bytes.byteLength, first: new Uint8Array(bytes)[0],
+          chs, length: bytes.byteLength, first: new Uint8Array(bytes)[0], secondSector: new Uint8Array(bytes)[512],
         })) };
-      }, payload(generated));
+      }, { input: payload(generated), boot });
       assert.equal(result.effective.floppy.slots[0].capacityKiB, drive);
-      assert.deepEqual(result.exports, [{ chs: request.media.floppies[0].chs, length: capacity * 1024, first: 0x42 }]);
+      assert.deepEqual(result.exports, [{ chs: request.media.floppies[0].chs, length: capacity * 1024,
+        first: boot[0], secondSector: 0x42 }]);
     });
   }
 
