@@ -102,16 +102,19 @@ test('v2 independently verifies profile constraints and decoded firmware transfe
   await assert.rejects(prepareTransferredConstruction(oversized), { code: 'capability-unavailable' });
 });
 
-test('720 KiB is a medium size, not a drive size, on both ABI 3 media commands', async () => {
-  const media = { 360: [360], 1200: [360, 720, 1200], 1440: [360, 720, 1200, 1440] };
+test('requires exact media shapes on both ABI 3 commands, including single-sided disks', async () => {
+  const media = { 180: [160, 180], 360: [160, 180, 320, 360], 1200: [360, 720, 1200], 1440: [360, 720, 1200, 1440] };
   const { parameters } = productionProfile();
   assert.deepEqual(parameters.floppy.driveMediaKiB, media);
   assert.deepEqual(profileSchema().properties.parameters.enum,
-    [productionProfile({ legacy: true }).parameters, productionProfile({ iso102: false }).parameters, parameters]);
+    [productionProfile({ legacy: true }).parameters, productionProfile({ iso102: false }).parameters,
+      productionProfile({ shortFloppies: false }).parameters, parameters]);
   for (const [drive, supported] of Object.entries(media)) {
-    const definition = fixture('deskpro-386');
+    const request = drive === '180' ? generatedRequestFor(requestFor(fixture('ibm-pc-5150'))) :
+      requestFor(fixture('deskpro-386'));
+    const definition = request.definition;
     part(definition, 'fdc').slots[0].capacityKiB = Number(drive);
-    const request = requestFor(rehash(definition));
+    request.definition = rehash(definition);
     for (const capacity of [160, 180, 320, 360, 720, 1200, 1440]) {
       const medium = request.media.floppies[0] = floppyMedium(definition, 'A', capacity);
       const listed = parameters.floppy.mediaKiB.includes(capacity);

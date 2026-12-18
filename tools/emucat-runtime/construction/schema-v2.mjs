@@ -23,6 +23,10 @@ export function generatedDefinitionSchema() {
         ...components,
         items: { oneOf: components.items.oneOf.map(branch => {
           const { sourcePath, ...properties } = branch.properties;
+          if (properties.type.const === 'fdc') {
+            properties.slots = structuredClone(properties.slots);
+            properties.slots.items.properties.capacityKiB = { type: 'number', enum: [180, 360, 1200, 1440] };
+          }
           return { ...branch, properties, required: branch.required.filter(key => key !== 'sourcePath') };
         }) },
       },

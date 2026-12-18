@@ -584,7 +584,7 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
             fdcPart['slots'].some((slot, index) => {
                 const drive = fdc.aDrives[index];
                 return drive.disk || !same([drive.nCylinders, drive.nHeads, drive.nSectors, drive.cbSector],
-                    legacyFloppyShapes[slot['capacityKiB']]);
+                    floppyShapes[slot['capacityKiB']]);
             }))
             throw failure('media-geometry', 'Native floppy controller differs from the declared empty topology.', fdcPart);
         if (hdc && (DRIVE_CTRLS[hdc.iDriveCtrl] !== hdcPart['table'] ||

@@ -329,7 +329,9 @@ function semantics(d) {
   }
   const slots = fdc['slots'];
   if (slots.some((slot, i) => slot['id'] !== 'ABCD'[i]) ||
-      (bank && (slots.length !== 1 + (dip(bank) >> 6) || slots.some(slot => slot['capacityKiB'] !== 360))))
+      slots.some(slot => slot['capacityKiB'] === 180 ?
+        d['version'] !== 2 || board['model'] !== '5150' : bank && slot['capacityKiB'] !== 360) ||
+      (bank && slots.length !== 1 + (dip(bank) >> 6)))
     fail('floppy_slots', 'Floppy slots must be in physical order and consistent with the chipset.', fdc);
   if (hdc) {
     const xt = hdc['model'] === 'XT', table = hdc['table'], positions = hdc['slots'];

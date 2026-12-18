@@ -82,7 +82,8 @@ export function hardMedium(definition) {
 
 export function floppyMedium(definition, slot = 'A', capacityKiB = 360) {
   return { id: `synthetic-floppy-${slot.toLowerCase()}`, controller: part(definition, 'fdc').id, slot,
-    capacityKiB, chs: [capacityKiB === 360 ? 40 : 80, 2, capacityKiB === 1440 ? 18 : capacityKiB === 1200 ? 15 : 9, 512],
+    capacityKiB, chs: [capacityKiB <= 360 ? 40 : 80, capacityKiB <= 180 ? 1 : 2,
+      capacityKiB === 1440 ? 18 : capacityKiB === 1200 ? 15 : [160, 320].includes(capacityKiB) ? 8 : 9, 512],
     readOnly: true,
     bytes: new ArrayBuffer(capacityKiB * 1024) };
 }

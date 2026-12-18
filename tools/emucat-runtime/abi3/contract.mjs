@@ -75,7 +75,7 @@ const effective = obj({
   keyboard: obj({ id: component, model: one(...new Set(Object.values(profile.parameters.keyboard).flat())) }),
   peripherals: list(either(obj({ id: component, type: one('mouse'), serial: component }),
     obj({ id: component, type: one('serial', 'parallel'), adapter: int(1, 3), port: int(0, 65535), irq: int(0, 15) })), 6),
-  floppy: obj({ id: component, slots: list(obj({ id: slot, capacityKiB: one(360, 1200, 1440),
+  floppy: obj({ id: component, slots: list(obj({ id: slot, capacityKiB: one(180, 360, 1200, 1440),
     selected: nullable(selection) }), 4, 1) }),
   hardDisk: nullable(obj({ id: component, model: one('XT', 'AT'), interface: one('xt-dma', 'at-pio'), table,
     slots: list(obj({ index: one(0, 1), constraint: nullable(obj({ type: int(0, 35), chs })),
@@ -189,7 +189,8 @@ export function profileSchema() {
   const keyboard = productionProfile({ sound: false });
   return { '$schema': 'https://json-schema.org/draft/2020-12/schema', title: 'PCx86 2.30 ABI 3 capability profile v1',
     ...obj({ ...properties, capabilities: one(historical.capabilities, keyboard.capabilities, profile.capabilities),
-      parameters: one(productionProfile({ legacy: true }).parameters, historical.parameters, profile.parameters),
+      parameters: one(productionProfile({ legacy: true }).parameters, historical.parameters,
+        productionProfile({ shortFloppies: false }).parameters, profile.parameters),
       conditionalOperations: one(historical.conditionalOperations, profile.conditionalOperations), sha256: sha }) };
 }
 

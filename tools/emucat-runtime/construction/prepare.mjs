@@ -15,8 +15,10 @@ const clockRates = {
   '80386': [16000000],
 };
 const legacyFloppyShapes = { '360': [40, 2, 9, 512], '1200': [80, 2, 15, 512], '1440': [80, 2, 18, 512] };
-const floppyShapes = { ...legacyFloppyShapes, '720': [80, 2, 9, 512] };
-const floppyDriveMediaKiB = { '360': [360], '1200': [360, 720, 1200], '1440': [360, 720, 1200, 1440] };
+const priorFloppyShapes = { ...legacyFloppyShapes, '720': [80, 2, 9, 512] };
+const priorFloppyDriveMedia = { '360': [360], '1200': [360, 720, 1200], '1440': [360, 720, 1200, 1440] };
+const floppyShapes = { ...priorFloppyShapes, '160': [40, 1, 8, 512], '180': [40, 1, 9, 512], '320': [40, 2, 8, 512] };
+const floppyDriveMediaKiB = { ...priorFloppyDriveMedia, '180': [160, 180], '360': [160, 180, 320, 360] };
 const monitors = { 'none': 0, 'color': 2, 'mono': 3, 'ega': 0, 'vga': 0 };
 const egaSwitches = ['0001', '0110', '0010'];
 const hardDiskBytes = 134529024;
@@ -65,7 +67,7 @@ const soundCapability = 'audio.soundblaster.sb2';
 const opticalCapability = 'optical.atapi.secondary-pio';
 const isoKeyboards = { ...parameters['keyboard'], '32': [...parameters['keyboard']['32'], 'iso102'] };
 
-export function productionProfile({ legacy = false, iso102 = !legacy, sound = iso102, optical = sound } = {}) {
+export function productionProfile({ legacy = false, iso102 = !legacy, sound = iso102, optical = sound, shortFloppies = optical } = {}) {
   const entries = Object.entries(parameters['hardDisk']['types']);
   const floppy = parameters['floppy'];
   return structuredClone({
@@ -75,8 +77,9 @@ export function productionProfile({ legacy = false, iso102 = !legacy, sound = is
     'parameters': { ...parameters,
       'keyboard': iso102 ? isoKeyboards : parameters['keyboard'],
       'floppy': legacy ? { ...floppy, 'shapes': legacyFloppyShapes } :
-        { ...floppy, 'mediaKiB': Object.keys(floppyShapes).map(Number), 'shapes': floppyShapes,
-          'driveMediaKiB': floppyDriveMediaKiB },
+        { ...floppy, 'mediaKiB': Object.keys(shortFloppies ? floppyShapes : priorFloppyShapes).map(Number),
+          'shapes': shortFloppies ? floppyShapes : priorFloppyShapes,
+          'driveMediaKiB': shortFloppies ? floppyDriveMediaKiB : priorFloppyDriveMedia },
       'hardDisk': { ...parameters['hardDisk'], 'shapes': Object.fromEntries(entries.map(([table, types]) =>
         [table, Object.fromEntries(types.map(type => [type, diskGeometry(table, type)]))])) },
     },
