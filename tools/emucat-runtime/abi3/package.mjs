@@ -30,8 +30,14 @@ export function packAbi3(manifest, files) {
   keys(manifest, ['schemaVersion', 'engine', 'engineVersion', 'engineBaseline', 'sourceRepository', 'sourceCommit',
     'release', 'bridgeProtocol', 'adapterCompatibility', 'constructionVersions', 'constructionProfile', 'toolchain',
     'buildMode', 'recipe', 'lockSha256', 'inputsSha256', 'artifacts', 'license', 'notice',
-    ...(Object.hasOwn(manifest, 'nvramCodec') ? ['nvramCodec'] : [])]);
+    ...(Object.hasOwn(manifest, 'nvramCodec') ? ['nvramCodec'] : []),
+    ...(Object.hasOwn(manifest, 'generatedNvram') ? ['generatedNvram'] : [])]);
   if (Object.hasOwn(manifest, 'nvramCodec')) assert.equal(manifest.nvramCodec, nvramCodec);
+  if (Object.hasOwn(manifest, 'generatedNvram')) {
+    assert.equal(manifest.generatedNvram, true);
+    assert.equal(manifest.nvramCodec, nvramCodec);
+    assert.deepEqual(manifest.constructionVersions, abi3ConstructionVersions);
+  }
   assert.equal(manifest.schemaVersion, 3);
   assert.equal(manifest.engine, 'pcx86');
   assert.equal(manifest.engineVersion, '2.30');

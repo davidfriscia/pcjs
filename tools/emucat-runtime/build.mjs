@@ -248,7 +248,7 @@ try {
     const result = abi3 ? {
       schemaVersion: 3, engine: 'pcx86', engineVersion: '2.30', engineBaseline, sourceRepository: 'davidfriscia/pcjs', sourceCommit,
       release, bridgeProtocol: 3, adapterCompatibility: 3, constructionVersions: abi3ConstructionVersions, constructionProfile: digestProfile(),
-      nvramCodec,
+      nvramCodec, generatedNvram: true,
       buildMode: abi3Preview ? 'integration-preview' : 'production',
       toolchain: abi3Preview ? { ...toolchain, node: process.versions.node, npm: npmVersion,
         platform: `${process.platform}-${process.arch}`, java: javaRuntime } : toolchain,

@@ -8,8 +8,8 @@ const compaq = ['deskpro386', 'b9dab88ea3768d788dbac6feaa95b29f1610291742b0fc7e8
     '834ce0ae3865e1be69c81eaedf32e7d663b4927c29dcea38748659bf15da4d43'];
 const ibm = ['5170', 'ccef5f4323bb5d3f77800af5fa0df98bf801d1c5ab51d9c89c0bdb7c02e1d398',
     '872febf7d7034bfadf72ed1936e06600eca72456b9ded41d15b7a284de20337d'];
-function fixture([model, digest, sha256], record) {
-    return nvramHooks({ digest, components: [{ type: 'chipset', model }] }, [
+function fixture([model, digest, sha256], record, version = 1) {
+    return nvramHooks({ version, digest, components: [{ type: 'chipset', model }] }, [
         { role: 'bios', decoded: { sha256 } }, { role: 'video-font', decoded: {
             sha256: '37527f661580e5a09710051cec67422abfadf31c61b841537a91e7f27be19304',
         } },
@@ -55,6 +55,24 @@ test('stores only the selected CGA width, independent of RTC and guest topology 
     await assert.rejects(fixture(compaq, { ...record, value: 2 }), { code: 'nvram-invalid' });
     source.abCMOSData[0x18] = 0;
     await assert.rejects(active.capture(source), { code: 'nvram-checksum' });
+});
+
+test('generated AT and DeskPro records are codec- and definition-specific', async () => {
+    for (const [model, , bios] of [ibm, compaq]) {
+        const definition = [model, 'a'.repeat(64), bios];
+        assert.equal(await fixture(definition), null);
+        const active = await fixture(definition, undefined, 2);
+        const source = seed();
+        if (model === '5170') source.abCMOSData[0x33] = 0xbf;
+        else source.abCMOSData[0x14] |= 0x20;
+        source.updateCMOSChecksum();
+        const saved = await active.capture(source);
+        const cold = seed();
+        (await fixture(definition, saved, 2)).restore(cold);
+        assert.deepEqual(await active.capture(cold), saved);
+        await assert.rejects(fixture([model, 'b'.repeat(64), bios], saved, 2), { code: 'nvram-invalid' });
+        await assert.rejects(fixture([model, definition[1], '0'.repeat(64)], saved, 2), { code: 'nvram-invalid' });
+    }
 });
 
 test('preserves only the IBM Setup-completion bit and refuses mismatched firmware or non-CMOS hardware', async () => {

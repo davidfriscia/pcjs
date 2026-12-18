@@ -209,5 +209,5 @@ export function manifestSchema() {
       recipe: obj({ id: one('pcjs-emucat-gulp-advanced-v3'), sha256: sha }), lockSha256: sha, inputsSha256: sha,
       artifacts: obj(Object.fromEntries(['LICENSE.txt', 'NOTICE.txt', 'pcx86.js', 'runtime.css', 'runtime.html']
         .map(name => [name, artifact]))), license: one('LICENSE.txt'), notice: one('NOTICE.txt'),
-      nvramCodec: one(nvramCodec) }, ['nvramCodec']) };
+      nvramCodec: one(nvramCodec), generatedNvram: one(true) }, ['nvramCodec', 'generatedNvram']) };
 }
