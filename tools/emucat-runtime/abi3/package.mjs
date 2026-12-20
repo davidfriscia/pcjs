@@ -3,7 +3,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { abi3ConstructionVersions, engineBaseline } from '../construction/definition.mjs';
 import { productionProfile } from '../construction/prepare.mjs';
 import { normalizedTar, releasePattern, sha256, toolchain } from '../package-runtime.mjs';
+import { manifestSchema } from './contract.mjs';
 import { nvramCodec } from './nvram.mjs';
+import { matchWire } from './validate.mjs';
 
 export const runtimeFiles = ['LICENSE.txt', 'NOTICE.txt', 'pcx86.js', 'runtime.css', 'runtime.html'];
 export const packageNames = [...runtimeFiles, 'manifest.json'].sort();
@@ -31,12 +33,19 @@ export function packAbi3(manifest, files) {
     'release', 'bridgeProtocol', 'adapterCompatibility', 'constructionVersions', 'constructionProfile', 'toolchain',
     'buildMode', 'recipe', 'lockSha256', 'inputsSha256', 'artifacts', 'license', 'notice',
     ...(Object.hasOwn(manifest, 'nvramCodec') ? ['nvramCodec'] : []),
-    ...(Object.hasOwn(manifest, 'generatedNvram') ? ['generatedNvram'] : [])]);
+    ...(Object.hasOwn(manifest, 'generatedNvram') ? ['generatedNvram'] : []),
+    ...(Object.hasOwn(manifest, 'generatedNvramVideo') ? ['generatedNvramVideo'] : [])]);
   if (Object.hasOwn(manifest, 'nvramCodec')) assert.equal(manifest.nvramCodec, nvramCodec);
   if (Object.hasOwn(manifest, 'generatedNvram')) {
     assert.equal(manifest.generatedNvram, true);
     assert.equal(manifest.nvramCodec, nvramCodec);
     assert.deepEqual(manifest.constructionVersions, abi3ConstructionVersions);
+  }
+  if (Object.hasOwn(manifest, 'generatedNvramVideo')) {
+    assert.equal(manifest.generatedNvram, true);
+    const video = manifest.generatedNvramVideo;
+    assert(matchWire(manifestSchema().properties.generatedNvramVideo, video), 'Invalid generated NVRAM video list');
+    assert.equal(new Set(video.map(entry => entry.model)).size, video.length, 'Duplicate generated NVRAM video model');
   }
   assert.equal(manifest.schemaVersion, 3);
   assert.equal(manifest.engine, 'pcx86');

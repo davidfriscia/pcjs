@@ -74,6 +74,29 @@ function deskproVideo(model) {
   return definition;
 }
 
+async function ibmAtOptionRequest(model) {
+  const definition = fixture('ibm-at-5170');
+  const donor = fixture(model === 'ega' ? 'ibm-xt-ega' : 'deskpro-386');
+  const display = part(donor, 'video');
+  const option = donor.components.find(row => row.id === display.font.rom);
+  definition.components.splice(definition.components.indexOf(part(definition, 'video')), 1, display, option);
+  definition.firmware = definition.firmware.filter(row => row.role === 'bios')
+    .concat(donor.firmware.find(row => row.id === option.firmware));
+  part(definition, 'chipset').monitor = 'ega';
+  definition.capabilities = requiredCapabilities(definition.components);
+  const request = requestFor(definition);
+  const roms = ['5170/rom/bios/1985-11-15/ATBIOS-REV3.rom',
+    model === 'ega' ? 'video/ega/1984-09-13/IBM-EGA.rom' : 'video/vga/1986-10-27/IBM-VGA.rom'];
+  for (const [index, path] of roms.entries()) {
+    const bytes = await readFile(new URL(`../../../machines/pcx86/ibm/${path}`, import.meta.url));
+    const row = request.firmware[index];
+    assert.equal(bytes.length, row.decoded.bytes);
+    row.buffer = Uint8Array.from(bytes).buffer;
+    row.decoded.sha256 = row.originalSha256 = sha(bytes);
+  }
+  return generatedRequestFor(request);
+}
+
 function topology(actual, definition) {
   const parts = type => definition.components.filter(row => row.type === type);
   assert.deepEqual(actual.components, definition.components.map(({ id, type }) => ({ id, type })));
@@ -355,6 +378,34 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
     assert(!result.exports.includes('test-disc'));
   });
   if (process.env.PCJS_ABI3_DEVICE_ONLY) return;
+  await t.test('compiled IBM Rev 3 EGA/VGA routes advertise NVRAM only with verified firmware', async () => {
+    for (const model of ['ega', 'vga']) {
+      const request = await ibmAtOptionRequest(model);
+      const result = await page.evaluate(async input => {
+        async function launch(alter) {
+          const vm = await window.newFrame();
+          if (!await vm.connect()) throw Error('Option ROM test could not establish the isolated port');
+          try {
+            const initialized = await vm.initialize(input, alter);
+            await vm.command('dispose');
+            return initialized;
+          } finally {
+            vm.close();
+          }
+        }
+        const initialized = await launch();
+        const tampered = await launch(value => {
+          new Uint8Array(value.firmware.find(row => row.role === 'video-option').buffer)[0] ^= 1;
+        }).then(() => null, error => error.code);
+        return { initialized, tampered };
+      }, payload(request));
+      assert.equal(result.initialized.nvramCodec, 'pcx86-at-cmos-v1', model);
+      assert.equal(result.initialized.definitionDigest, request.definition.digest);
+      assert.equal(result.initialized.effective.chipset.monitor, 'ega');
+      assert.equal(result.initialized.effective.displays[0].model, model);
+      assert.equal(result.tampered, 'asset-integrity');
+    }
+  });
   for (const [board, version] of [['compaq', 1], ['ibm', 1], ['compaq', 2], ['ibm', 2]]) {
     await t.test(`selective NVRAM cold boot with private ${board} firmware and Setup (v${version})`, {
       skip: !nvramFixtures && 'Set PCJS_ABI3_NVRAM_FIXTURES to private exact-binding inputs',

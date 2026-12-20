@@ -8,7 +8,7 @@ import {
   artifacts, baseline, pack, profiles, qualification, recipeId, releasePattern, sha256, toolchain,
 } from './package-runtime.mjs';
 import { wire } from './abi3/contract.mjs';
-import { nvramCodec } from './abi3/nvram.mjs';
+import { generatedNvramVideo, nvramCodec } from './abi3/nvram.mjs';
 import { digestProfile, packAbi3, runtimeFiles } from './abi3/package.mjs';
 import { abi3ConstructionVersions, engineBaseline } from './construction/definition.mjs';
 
@@ -248,7 +248,7 @@ try {
     const result = abi3 ? {
       schemaVersion: 3, engine: 'pcx86', engineVersion: '2.30', engineBaseline, sourceRepository: 'davidfriscia/pcjs', sourceCommit,
       release, bridgeProtocol: 3, adapterCompatibility: 3, constructionVersions: abi3ConstructionVersions, constructionProfile: digestProfile(),
-      nvramCodec, generatedNvram: true,
+      nvramCodec, generatedNvram: true, generatedNvramVideo,
       buildMode: abi3Preview ? 'integration-preview' : 'production',
       toolchain: abi3Preview ? { ...toolchain, node: process.versions.node, npm: npmVersion,
         platform: `${process.platform}-${process.arch}`, java: javaRuntime } : toolchain,

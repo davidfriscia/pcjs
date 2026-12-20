@@ -197,6 +197,11 @@ export function profileSchema() {
 export function manifestSchema() {
   const artifact = obj({ size: int(1, 2 * 1024 * 1024), sha256: sha });
   const version = text('^[ -~]{1,80}$', 80);
+  const videoModels = ['ega', 'vga'];
+  const nvramVideo = { ...list(obj({ model: one(...videoModels), optionRomSha256: sha }), 2),
+    allOf: videoModels.map(model => ({
+      contains: { properties: { model: one(model) } }, minContains: 0, maxContains: 1,
+    })) };
   return { '$schema': 'https://json-schema.org/draft/2020-12/schema', title: 'PCx86 runtime manifest 3',
     ...obj({ schemaVersion: one(3), engine: one('pcx86'), engineVersion: one('2.30'),
       engineBaseline: one('3f4b8fb08c8552256623b9ab93916beda1fa375c'), sourceRepository: one('davidfriscia/pcjs'),
@@ -209,5 +214,10 @@ export function manifestSchema() {
       recipe: obj({ id: one('pcjs-emucat-gulp-advanced-v3'), sha256: sha }), lockSha256: sha, inputsSha256: sha,
       artifacts: obj(Object.fromEntries(['LICENSE.txt', 'NOTICE.txt', 'pcx86.js', 'runtime.css', 'runtime.html']
         .map(name => [name, artifact]))), license: one('LICENSE.txt'), notice: one('NOTICE.txt'),
-      nvramCodec: one(nvramCodec), generatedNvram: one(true) }, ['nvramCodec', 'generatedNvram']) };
+      nvramCodec: one(nvramCodec), generatedNvram: one(true), generatedNvramVideo: nvramVideo },
+    ['nvramCodec', 'generatedNvram', 'generatedNvramVideo']),
+    dependentSchemas: {
+      generatedNvramVideo: { required: ['generatedNvram', 'nvramCodec'],
+        properties: { constructionVersions: one(abi3ConstructionVersions) } },
+    } };
 }

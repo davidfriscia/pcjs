@@ -8,7 +8,8 @@ import { generatedDefinitionSchema } from '../construction/schema-v2.mjs';
 import { fixture, floppyMedium, generatedRequestFor, part, rehash, requestFor } from '../construction/test-data.mjs';
 import { sha256 } from '../package-runtime.mjs';
 import { manifestSchema, profileSchema, protocolSchema, wire } from './contract.mjs';
-import { canonicalProfile, digestProfile } from './package.mjs';
+import { generatedNvramVideo } from './nvram.mjs';
+import { canonicalProfile, digestProfile, packAbi3, runtimeFiles } from './package.mjs';
 import { matchWire } from './validate.mjs';
 import { verifyDirectory } from './verify.mjs';
 
@@ -184,4 +185,25 @@ test('preview archive exactly matches the allowlist and authenticated extraction
   assert.deepEqual(await verifyDirectory(preview, sha256(archive), archive.length), manifest);
   const engine = await readFile(join(preview, 'pcx86.js'), 'utf8');
   assert.doesNotMatch(engine, /emuCatPCx86|sourceMappingURL=|new Function\s*\(|\beval\s*\(/);
+});
+
+test('packaged generated NVRAM video is additive, strict and tied to the v2 codec', {
+  skip: !preview && 'Set PCJS_ABI3_TEST_DIR to the packaged ABI 3 candidate',
+}, async () => {
+  const manifest = await readFile(join(preview, 'manifest.json'), 'utf8').then(JSON.parse);
+  const files = Object.fromEntries(await Promise.all(runtimeFiles.map(async name => [name, await readFile(join(preview, name))])));
+  assert.deepEqual(manifest.generatedNvramVideo, generatedNvramVideo);
+  const { generatedNvramVideo: video, ...legacy } = manifest;
+  assert.doesNotThrow(() => packAbi3(legacy, files));
+  assert.doesNotThrow(() => packAbi3({ ...manifest, generatedNvramVideo: [video[0]] }, files));
+  for (const invalid of [null, [video[0], video[1], video[0]], [{ ...video[0], model: 'cga' }],
+    [{ ...video[0], optionRomSha256: video[0].optionRomSha256.toUpperCase() }], [{ model: 'ega' }],
+    [{ ...video[0], extra: true }], [video[0], { ...video[1], model: 'ega' }]])
+    assert.throws(() => packAbi3({ ...manifest, generatedNvramVideo: invalid }, files));
+  for (const field of ['generatedNvram', 'nvramCodec']) {
+    const invalid = { ...manifest };
+    delete invalid[field];
+    assert.throws(() => packAbi3(invalid, files));
+  }
+  assert.throws(() => packAbi3({ ...manifest, constructionVersions: [1] }, files));
 });

@@ -136,7 +136,15 @@ In v2 each row is `{use,assetId,consumer,role,encoding:"raw",originalSha256,deco
 identity, independent of the selected original's `originalSha256`. The exact use, consumer, role,
 decoded size and digest must match the v2 declaration and the received fixed buffer; the adapter
 authenticates the asset and selected original. No legacy descriptors or source metadata are accepted.
-V2 has no reviewed NVRAM binding; it must not be sent a record and does not advertise an NVRAM codec.
+
+The authenticated manifest's optional `generatedNvramVideo` property requires `generatedNvram: true`
+and `nvramCodec: "pcx86-at-cmos-v1"`. It lists up to two reviewed `{model, optionRomSha256}` pairs
+with at most one entry per model (`ega` or `vga`). These pairs extend generated v2 NVRAM only for
+IBM AT 5170 Rev 3 with chipset monitor `ega`, one video adapter, and exactly two firmware uses:
+the reviewed BIOS and the listed option ROM. The video adapter's `font.rom` names the ROM component
+that consumes the `video-option` use and notifies that same adapter. The normal mapping, binding
+and byte-integrity checks still apply. The v1 bindings and the existing generated v2 CGA bindings
+are unchanged. Other configurations do not advertise an NVRAM codec and must not send a record.
 
 `media` is `{floppies,hardDisks}` in physical order, with one explicit `null` or selection per declared
 slot; `[]` for `hardDisks` only when there is no HDC. A floppy selection is

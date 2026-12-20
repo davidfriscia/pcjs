@@ -8,12 +8,29 @@ const compaq = ['deskpro386', 'b9dab88ea3768d788dbac6feaa95b29f1610291742b0fc7e8
     '834ce0ae3865e1be69c81eaedf32e7d663b4927c29dcea38748659bf15da4d43'];
 const ibm = ['5170', 'ccef5f4323bb5d3f77800af5fa0df98bf801d1c5ab51d9c89c0bdb7c02e1d398',
     '872febf7d7034bfadf72ed1936e06600eca72456b9ded41d15b7a284de20337d'];
+const ibmVideo = {
+    ega: 'bf1583dd387d6e078ab3f5039bcb3f7020a66a63d5f0e57039883c5081dbbf9c',
+    vga: '14b8506381837caa7b1b99be671fa5fac650cc74cf1de28b2d13ad1101f51a3d',
+};
 function fixture([model, digest, sha256], record, version = 1) {
     return nvramHooks({ version, digest, components: [{ type: 'chipset', model }] }, [
         { role: 'bios', decoded: { sha256 } }, { role: 'video-font', decoded: {
             sha256: '37527f661580e5a09710051cec67422abfadf31c61b841537a91e7f27be19304',
         } },
     ], record);
+}
+function optionFixture(model) {
+    const components = [
+        { type: 'chipset', model: '5170', monitor: 'ega' },
+        { type: 'video', id: 'display', model, font: { kind: 'option-rom', rom: 'videoRom' } },
+        { type: 'rom', id: 'videoRom', role: 'video-option', firmware: 'videoUse', notify: { video: 'display' } },
+        { type: 'rom', id: 'systemRom', role: 'bios', firmware: 'systemUse' },
+    ];
+    const firmware = [
+        { use: 'videoUse', consumer: 'videoRom', role: 'video-option', decoded: { sha256: ibmVideo[model] } },
+        { use: 'systemUse', consumer: 'systemRom', role: 'bios', decoded: { sha256: ibm[2] } },
+    ];
+    return [{ version: 2, digest: (model === 'ega' ? 'a' : 'b').repeat(64), components }, firmware];
 }
 function seed() {
     const abCMOSData = Array(64).fill(0);
@@ -87,4 +104,56 @@ test('preserves only the IBM Setup-completion bit and refuses mismatched firmwar
     assert.deepEqual(await active.capture(fresh), record);
     assert.equal(await fixture(['5160', ibm[1], ibm[2]]), null);
     await assert.rejects(fixture([ibm[0], ibm[1], '0'.repeat(64)], record), { code: 'nvram-invalid' });
+});
+
+test('IBM Rev 3 EGA and VGA restore only the Setup-completion bit', async () => {
+    for (const [model, other] of [['ega', 'vga'], ['vga', 'ega']]) {
+        const args = optionFixture(model);
+        const active = await nvramHooks(...args);
+        const source = seed();
+        assert.equal(await active.capture(source), null);
+        source.abCMOSData[0x33] = 0x05;
+        source.abCMOSData[0x15] = 0xff;
+        source.updateCMOSChecksum();
+        const saved = await active.capture(source);
+        assert.equal(saved.value, 1);
+        const cold = seed();
+        cold.abCMOSData[0x33] = 0xd2;
+        const expected = cold.abCMOSData.slice();
+        expected[0x33] = 0x92;
+        (await nvramHooks(...args, saved)).restore(cold);
+        assert.deepEqual(cold.abCMOSData, expected);
+        assert.deepEqual(await active.capture(cold), saved);
+        await assert.rejects(nvramHooks(...optionFixture(other), saved), { code: 'nvram-invalid' });
+        await assert.rejects(nvramHooks(...args, { ...saved, value: 2 }), { code: 'nvram-invalid' });
+    }
+});
+
+test('generated IBM option ROM eligibility is limited to the exact board and single display route', async () => {
+    const source = seed();
+    source.abCMOSData[0x33] = 0xbf;
+    const saved = await (await nvramHooks(...optionFixture('ega'))).capture(source);
+    for (const [why, change] of Object.entries({
+        'legacy v1 definition': d => { d.version = 1; d.digest = ibm[1]; },
+        'DeskPro Rev F': (d, fw) => { d.components[0].model = compaq[0]; fw[1].decoded.sha256 = compaq[2]; },
+        'wrong monitor': d => { d.components[0].monitor = 'color'; },
+        'missing system BIOS': (d, fw) => fw.pop(),
+        'wrong system BIOS': (d, fw) => { fw[1].decoded.sha256 = '0'.repeat(64); },
+        'wrong BIOS consumer': (d, fw) => { fw[1].consumer = 'display'; },
+        'wrong option ROM': (d, fw) => { fw[0].decoded.sha256 = '0'.repeat(64); },
+        'video/ROM model mismatch': d => { d.components[1].model = 'vga'; },
+        'two displays': d => d.components.push({ type: 'video', id: 'mono', model: 'mda' }),
+        'extra option ROM': (d, fw) => fw.push({ role: 'expansion', decoded: { sha256: '0'.repeat(64) } }),
+        'non-option font': d => { d.components[1].font.kind = 'asset'; },
+        'unlinked font ROM': d => { d.components[1].font.rom = 'systemRom'; },
+        'unlinked ROM notification': d => { d.components[2].notify.video = 'mono'; },
+        'wrong option ROM role': (d, fw) => { fw[0].role = 'expansion'; },
+        'wrong option ROM consumer': (d, fw) => { fw[0].consumer = 'display'; },
+        'wrong option ROM use': (d, fw) => { fw[0].use = 'differentUse'; },
+    })) {
+        const args = optionFixture('ega');
+        change(...args);
+        assert.equal(await nvramHooks(...args), null, why);
+        await assert.rejects(nvramHooks(...args, saved), { code: 'nvram-invalid' }, why);
+    }
 });
