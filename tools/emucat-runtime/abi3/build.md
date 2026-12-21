@@ -79,3 +79,42 @@ status to a new archive or v2 definition.
 The B5c.2 browser suite exercises native 720 KiB initialize, exchange and last-sector I/O on synthetic
 DeskPro CGA/EGA/VGA guests. These cases do not replace qualification with the authorized firmware,
 media and independent adapter from the intended deployment.
+## Unpackaged raw CMOS guest tests
+
+The local guest recipe compiles the ABI 3 bridge and a test-only first-instruction observer
+with the same Closure pipeline. It explicitly admits only the supplied test bindings. Its
+output has `guest-test.json`, no release manifest or archive, and is not accepted by the
+release verifier. The release recipe never reads test bindings or includes the observer.
+
+On Windows, with locked dependencies, Java and Edge available, use a private directory
+outside the checkout. The two optional Diagnostics fixtures are prepared as described in
+[the B5c.1 handover](b5c1-handover.md); for the real cold-boot checks also supply the
+authorized bootable 360 KiB PC DOS 3.30 image. Neither input is copied into the runtime.
+
+```powershell
+# Optional, to include real Setup and DOS:
+$env:PCJS_ABI3_NVRAM_FIXTURES = $PrivateDiagnostics
+$env:PCJS_ABI3_RAW_GUEST_DOS = $PrivateDos
+$env:PCJS_ABI3_GUEST_TEST_BINDINGS = Join-Path $Evidence 'guest-bindings.json'
+$bindings = node tools\emucat-runtime\abi3\guest-test-fixtures.mjs
+if ($LASTEXITCODE -ne 0) { throw 'Guest fixture preparation failed' }
+[IO.File]::WriteAllText($env:PCJS_ABI3_GUEST_TEST_BINDINGS, $bindings)
+$env:PCJS_ABI3_GUEST_TEST_DIR = Join-Path $Evidence 'guest-test'
+$env:PCJS_CHROMIUM_PATH = $Edge
+npm --prefix tools\emucat-runtime run build -- --abi3-guest-test pcx86-emucat-abi3-guest-test-preview $env:PCJS_ABI3_GUEST_TEST_DIR
+$env:PCJS_ABI3_RAW_ONLY = '1'
+node --test tools\emucat-runtime\abi3\browser.test.mjs
+```
+
+For exploratory lanes set `PCJS_ABI3_RAW_VARIANTS` before generating bindings and running
+the suite. Each named JSON contains a private `{definition,firmware,media}` launch: verified
+v2 graph, ABI 3 firmware descriptors with `data` byte arrays in place of `buffer`, explicit
+physical selection rows, and either media `data` byte arrays or a `length` for a disposable
+blank disk. Tests probe only the named exact fixture and never enroll it. An optional
+`PCJS_ABI3_RAW_VARIANTS_ONLY=1` skips the two original Diagnostics controls.
+
+The synthetic canary checks the zero-cycle boundary, refuses failed native power before
+execution, and verifies a dirty floppy and primary HDD are still exported on invalid raw
+CMOS **only after** the disk boundary becomes stable. The private checks distinguish Setup,
+port writes, pre-POST replay and an actual DOS `VER`; a native CMOS read alone is not
+qualification. Only a separate, evidenced release review can populate production bindings.

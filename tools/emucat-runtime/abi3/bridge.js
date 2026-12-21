@@ -1,5 +1,5 @@
 /* Included in the same Closure unit as the native registry. No engine object crosses the port. */
-function startProductionBridge(identity, wire) {
+function startProductionBridge(identity, wire, bindings) {
   const origin = new URLSearchParams(location.hash.slice(1));
   const parentOrigin = origin.get('parentOrigin'), session = origin.get('session');
   const frameParent = window.parent;
@@ -39,6 +39,7 @@ function startProductionBridge(identity, wire) {
     'capture-unstable': 'Native disk state cannot be exported safely.',
     'nvram-invalid': 'The NVRAM record or guest configuration is not supported for this binding.',
     'nvram-checksum': 'The guest CMOS checksum is invalid; stable capture was refused.',
+    'nvram-topology': 'CMOS or selected storage is incompatible with the authorized hardware.',
     'device-readiness': 'Native components did not become ready.',
     'bus-initialization': 'Native power or hardware verification failed.',
     'native-failure': 'The native operation failed.',
@@ -191,9 +192,11 @@ function startProductionBridge(identity, wire) {
     if (name === 'initialize') {
       state = 'initializing';
       const { 'definition': definition, 'firmware': firmware, 'media': media, 'nvram': record } = payload;
-      const nvram = await nvramHooks(definition, firmware, record);
+      const rawMode = payload['nvramMode'] === rawNvramCodec;
+      const nvram = rawMode ? null : await nvramHooks(definition, firmware, record);
       if (state !== 'initializing') return null;
-      const native = await initializeConstruction({ 'definition': definition, 'firmware': firmware, 'media': media }, true, nvram);
+      const native = await initializeConstruction({ 'definition': definition, 'firmware': firmware, 'media': media }, true, nvram,
+        rawMode ? verified => rawNvramHooks(verified, firmware, media, record, bindings) : undefined);
       if (state !== 'initializing') return null;
       machine = native;
       hardware = effectiveHardware(payload['definition'], machine['effective']);
@@ -208,7 +211,7 @@ function startProductionBridge(identity, wire) {
         'conditional': command === 'mouse' ? 'peripheral.mouse' : command === 'audio' ? 'audio.soundblaster.sb2' :
           command === 'mountOptical' ? 'optical.atapi.secondary-pio' : null }));
       return { 'state': state, 'effective': hardware, 'definitionDigest': definition['digest'], 'operations': supported,
-        ...(nvram && { 'nvramCodec': nvramCodec }) };
+        ...(rawMode || nvram ? { 'nvramCodec': rawMode ? rawNvramCodec : nvramCodec } : {}) };
     }
     if (name === 'dispose') {
       await genericDispose?.();
@@ -254,7 +257,8 @@ function startProductionBridge(identity, wire) {
     case 'capture':
       if (result['busy']) throw fault('media', 'media-busy');
       return { 'state': 'disposed', 'exports': exportMedia(result),
-        ...(Object.hasOwn(result, 'nvram') && { 'nvram': result['nvram'] }) };
+        ...(Object.hasOwn(result, 'nvram') && { 'nvram': result['nvram'] }),
+        ...(Object.hasOwn(result, 'nvramError') && { 'nvramError': result['nvramError'] }) };
     default:
       state = result['state'];
       return publicStatus(result);

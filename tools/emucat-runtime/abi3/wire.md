@@ -146,6 +146,40 @@ that consumes the `video-option` use and notifies that same adapter. The normal 
 and byte-integrity checks still apply. The v1 bindings and the existing generated v2 CGA bindings
 are unchanged. Other configurations do not advertise an NVRAM codec and must not send a record.
 
+For explicitly qualified generated v2 bindings, the authenticated manifest may also contain
+`generatedRawNvram: {codec:"pcx86-at-cmos-ram-v1",bindings:[{definitionDigest,deviceModel,biosSha256}]}`.
+The list has 1–32 unique definition digests. Each row authorizes only the exact graph digest,
+native model (`5170` or `deskpro386`), and decoded system BIOS digest. A board or video family
+does not authorize any other graph. The property is omitted with no qualifying bindings.
+
+An adapter that supports this extension and has an authorized matching binding and effective disk
+selection may add `nvramMode:"pcx86-at-cmos-ram-v1"` to a v2 `initialize` request. Raw mode returns
+the selected name in `nvramCodec`. In this mode, omit `nvram` for native Initial, or supply one
+exact raw record or one verified same-definition legacy semantic seed in `nvram`. The latter
+applies only the legacy field to fresh powered CMOS; the runtime does not convert it offline.
+Without selection, request and result shapes and the semantic v1/v2 rules are unchanged. ABI 2 and
+construction v1 cannot negotiate raw. Resolved geometry must match the one actually attached primary
+drive, or both the graph and runtime must have no HDC/HDD. Detaching a declared primary does not
+make it diskless for NVRAM purposes. Secondary storage and ATAPI are excluded.
+
+The raw record has exactly `{codec,deviceModel,definitionVersion,definitionDigest,biosSha256,byteLength,payloadHex,sha256}`.
+`definitionVersion` is `2`, `byteLength` is `47`, and `payloadHex` encodes `0x10..0x31` then
+`0x33..0x3f` as 94 lowercase hexadecimal digits, including the BIOS-written checksum. Sparse locations
+read as `0xff`. The record hash covers UTF-8 compact JSON of the ordered array
+`[codec,deviceModel,definitionVersion,definitionDigest,biosSha256,byteLength,payloadHex]`. It is not
+the BIOS sum, nor an authorization token. The runtime validates the BIOS sum and protected
+native topology independently, applies the record atomically after native power-on and before any
+CPU execution, and does not repair the raw BIOS checksum. RTC, diagnostic and shutdown bytes,
+century, and operational state are not part of this layout. Normal in-frame reset behavior is unchanged.
+
+In raw mode, a successful stopped export is `{state:"disposed",exports,nvram:<raw record>}`.
+If the disk boundary is stable but the raw image is refused, the only alternate result is
+`{state:"disposed",exports,nvramError:<code>}` with `nvram-invalid`, `nvram-checksum` or
+`nvram-topology`. This is a disk export, not an NVRAM save or Initial. Preserve the previous
+NVRAM working/saved image and report the refusal; continue handling the returned disks.
+Unstable media still returns an error without disposing the paused instance or exporting anything.
+Durable saves remain explicit in the parent and are never full machine snapshots.
+
 `media` is `{floppies,hardDisks}` in physical order, with one explicit `null` or selection per declared
 slot; `[]` for `hardDisks` only when there is no HDC. A floppy selection is
 `{id,controller,slot,capacityKiB,chs,readOnly,bytes}` and a primary HDD selection is

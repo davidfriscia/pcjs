@@ -9,7 +9,8 @@ import { fixture, floppyMedium, generatedRequestFor, part, rehash, requestFor } 
 import { sha256 } from '../package-runtime.mjs';
 import { manifestSchema, profileSchema, protocolSchema, wire } from './contract.mjs';
 import { generatedNvramVideo } from './nvram.mjs';
-import { canonicalProfile, digestProfile, packAbi3, runtimeFiles } from './package.mjs';
+import { rawNvramBindings, rawNvramCodec, rawNvramDigest } from './raw-nvram.mjs';
+import { canonicalProfile, digestProfile, packAbi3, runtimeFiles, verifyRawBindings } from './package.mjs';
 import { matchWire } from './validate.mjs';
 import { verifyDirectory } from './verify.mjs';
 
@@ -162,6 +163,42 @@ test('wire shape rejects invalid binary and mixed success/error responses', () =
   assert(!matchWire(wire.commands.mouse.payload, { dx: 100, dy: 0, buttons: 4 }));
 });
 
+test('raw NVRAM wire is closed, v2-only and mutually exclusive with legacy capture failure shapes', async () => {
+  const legacy = requestFor(fixture('ibm-at-5170'));
+  const v2 = generatedRequestFor(legacy);
+  const binding = { definitionDigest: v2.definition.digest, biosSha256: v2.firmware[0].decoded.sha256, deviceModel: '5170' };
+  const capability = { codec: rawNvramCodec, bindings: [binding] };
+  const record = { codec: rawNvramCodec, ...binding, definitionVersion: 2, byteLength: 47, payloadHex: 'a0'.repeat(47) };
+  record.sha256 = await rawNvramDigest(record);
+  assert.equal(record.sha256, sha256(JSON.stringify([rawNvramCodec, '5170', 2, binding.definitionDigest, binding.biosSha256,
+    47, 'a0'.repeat(47)])));
+  const semantic = { codec: 'pcx86-at-cmos-v1', definitionDigest: binding.definitionDigest, biosSha256: binding.biosSha256,
+    value: 1, sha256: 'a'.repeat(64) };
+  const init = wire.commands.initialize.payload;
+  assert(matchWire(init, v2));
+  assert(matchWire(init, { ...v2, nvramMode: rawNvramCodec }));
+  assert(matchWire(init, { ...v2, nvramMode: rawNvramCodec, nvram: semantic }));
+  assert(matchWire(init, { ...v2, nvramMode: rawNvramCodec, nvram: record }));
+  assert(!matchWire(init, { ...legacy, nvramMode: rawNvramCodec }));
+  assert(!matchWire(init, { ...v2, nvram: record }));
+  for (const invalid of [null, { ...record, byteLength: 46 }, { ...record, payloadHex: 'AA'.repeat(47) },
+    { ...record, payloadHex: 'aa'.repeat(46) + 'a\n' }, { ...record, payloadHex: 'aa'.repeat(48) },
+    { ...record, offsets: [] }, { ...record, value: 1 }, { ...record, deviceModel: '5160' }])
+    assert(!matchWire(init, { ...v2, nvramMode: rawNvramCodec, nvram: invalid }));
+  const response = wire.commands.capture.result;
+  const base = { state: 'disposed', exports: [] };
+  for (const extension of [{}, { nvram: null }, { nvram: semantic }, { nvram: record },
+    { nvramError: 'nvram-invalid' }, { nvramError: 'nvram-checksum' }, { nvramError: 'nvram-topology' }])
+    assert(matchWire(response, { ...base, ...extension }));
+  for (const extension of [{ nvramError: 'media-busy' }, { nvram: null, nvramError: 'nvram-invalid' },
+    { nvram: record, nvramError: 'nvram-checksum' }])
+    assert(!matchWire(response, { ...base, ...extension }));
+  assert.doesNotThrow(() => verifyRawBindings(capability));
+  for (const bindings of [[], [binding, { ...binding, deviceModel: 'deskpro386' }], [{ ...binding, extra: true }],
+    Array.from({ length: 33 }, (_, i) => ({ ...binding, definitionDigest: i.toString(16).padStart(64, '0') }))])
+    assert.throws(() => verifyRawBindings({ ...capability, bindings }));
+});
+
 test('private input rejects aliases across media descriptors; preserves receiver-owned buffers', async () => {
   const definition = fixture('ibm-pc-5150');
   const request = requestFor(definition);
@@ -184,7 +221,7 @@ test('preview archive exactly matches the allowlist and authenticated extraction
   await assert.rejects(verifyDirectory(preview, '0'.repeat(64), archive.length));
   assert.deepEqual(await verifyDirectory(preview, sha256(archive), archive.length), manifest);
   const engine = await readFile(join(preview, 'pcx86.js'), 'utf8');
-  assert.doesNotMatch(engine, /emuCatPCx86|sourceMappingURL=|new Function\s*\(|\beval\s*\(/);
+  assert.doesNotMatch(engine, /emuCatPCx86|pcjsGuestTest|sourceMappingURL=|new Function\s*\(|\beval\s*\(/);
 });
 
 test('packaged generated NVRAM video is additive, strict and tied to the v2 codec', {
@@ -193,6 +230,7 @@ test('packaged generated NVRAM video is additive, strict and tied to the v2 code
   const manifest = await readFile(join(preview, 'manifest.json'), 'utf8').then(JSON.parse);
   const files = Object.fromEntries(await Promise.all(runtimeFiles.map(async name => [name, await readFile(join(preview, name))])));
   assert.deepEqual(manifest.generatedNvramVideo, generatedNvramVideo);
+  assert.deepEqual(manifest.generatedRawNvram, { codec: rawNvramCodec, bindings: rawNvramBindings });
   const { generatedNvramVideo: video, ...legacy } = manifest;
   assert.doesNotThrow(() => packAbi3(legacy, files));
   assert.doesNotThrow(() => packAbi3({ ...manifest, generatedNvramVideo: [video[0]] }, files));

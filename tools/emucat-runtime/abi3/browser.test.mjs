@@ -10,11 +10,16 @@ import { fixture, floppyMedium, generatedRequestFor, hardMedium, part, rehash, r
 import { runtimeFiles } from './package.mjs';
 import { wire } from './contract.mjs';
 import { matchWire } from './validate.mjs';
+import { rawNvramCodec, rawNvramDigest } from './raw-nvram.mjs';
+import { generatedDiagnosticsRequest, program, rawCanaryRequest, readDiagnosticsFixture, readGuestVariants,
+  writeFloppySector } from './guest-test-fixtures.mjs';
 
-const directory = process.env.PCJS_ABI3_TEST_DIR;
+const guestTestDirectory = process.env.PCJS_ABI3_GUEST_TEST_DIR;
+const directory = guestTestDirectory ?? process.env.PCJS_ABI3_TEST_DIR;
 const inventoryFile = process.env.PCJS_CONSTRUCTION_INVENTORY;
 const nvramFixtures = process.env.PCJS_ABI3_NVRAM_FIXTURES;
 const recoveredNvram = process.env.PCJS_ABI3_RECOVERED_NVRAM;
+const guestDos = process.env.PCJS_ABI3_RAW_GUEST_DOS;
 
 function payload(request) {
   const media = ({ bytes, ...row }) => ({ ...row, length: bytes.byteLength, marker: new Uint8Array(bytes)[128] });
@@ -22,25 +27,6 @@ function payload(request) {
     firmware: request.firmware.map(({ buffer, ...row }) => ({ ...row, data: Array.from(new Uint8Array(buffer)) })),
     media: { floppies: request.media.floppies.map(row => row && media(row)),
       hardDisks: request.media.hardDisks.map(row => row && media(row)) } };
-}
-
-function program(request, bytes) {
-  const bios = request.firmware.find(row => row.role === 'bios');
-  const rom = new Uint8Array(bios.buffer);
-  const segment = request.definition.components.find(row => row.role === 'bios').address >> 4;
-  rom.set(bytes);
-  rom.set([0xea, 0, 0, segment & 255, segment >> 8], rom.length - 16);
-  bios.decoded.sha256 = bios.originalSha256 = sha(rom);
-}
-
-function writeFloppySector(drive, dor, [cylinder, head, sector] = [0, 0, 1]) {
-  // Channel 2 writes one sector from DS:1000; drain the seven-byte FDC result.
-  return [0x31, 0xc0, 0x8e, 0xd8, 0xc6, 0x06, 0, 0x10, 0x42,
-    0xe6, 0x0c, 0xe6, 0x04, 0xb0, 0x10, 0xe6, 0x04, 0xb0, 0xff, 0xe6, 0x05, 0xb0, 1, 0xe6, 0x05,
-    0x30, 0xc0, 0xe6, 0x81, 0xb0, 0x4a, 0xe6, 0x0b, 0xb0, 2, 0xe6, 0x0a,
-    0xba, 0xf2, 3, 0xb0, dor, 0xee, 0xba, 0xf5, 3,
-    ...[0x45, drive | (head << 2), cylinder, head, sector, 2, sector, 0x2a, 0xff].flatMap(value => [0xb0, value, 0xee]),
-    0xba, 0xf4, 3, 0xec, 0x24, 0xc0, 0x3c, 0xc0, 0x75, 0xf9, 0x42, ...Array(7).fill(0xec), 0xeb, 0xfe];
 }
 
 function bootFromFloppy() {
@@ -135,9 +121,9 @@ async function serve(handler, cleanup) {
 
 test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
   skip: !directory && 'Set PCJS_ABI3_TEST_DIR to the packaged ABI 3 integration preview',
-  timeout: nvramFixtures ? 600_000 : 240_000,
+  timeout: process.env.PCJS_ABI3_RAW_VARIANTS ? 900_000 : nvramFixtures ? 600_000 : 240_000,
 }, async t => {
-  const manifest = JSON.parse(await readFile(join(directory, 'manifest.json'), 'utf8'));
+  const manifest = JSON.parse(await readFile(join(directory, guestTestDirectory ? 'guest-test.json' : 'manifest.json'), 'utf8'));
   const identity = { protocol: 3, adapter: 3, release: manifest.release, profileSha256: manifest.constructionProfile.sha256 };
   const files = new Map(await Promise.all(runtimeFiles.map(async name => [name, await readFile(join(directory, name))])));
   const requests = [];
@@ -249,6 +235,265 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
       return vm;
     };
   }, { runtime, identity });
+
+  if (guestTestDirectory) {
+    const child = () => page.frames().find(frame => frame.url().startsWith(`${runtime}/runtime.html`));
+    const unwrap = ({ value, failure }) => {
+      if (failure) throw Object.assign(Error(failure.message), failure);
+      return value;
+    };
+    const launch = (input, mode, record, detached = false) => page.evaluate(async ({ input, mode, record, detached }) => {
+      const vm = await window.newFrame();
+      if (!await vm.connect()) throw Error('Guest test did not establish the isolated port');
+      return vm.initialize(input, value => {
+        if (mode) value.nvramMode = mode;
+        if (record !== undefined) value.nvram = record;
+        if (detached) value.media.hardDisks[0] = null;
+      }).then(value => ({ value }), error => ({ failure: { message: error.message, code: error.code } }));
+    }, { input, mode, record, detached }).then(unwrap);
+    const command = (name, value = null) => page.evaluate(([name, value]) => window.vm.command(name, value)
+      .then(value => ({ value }), error => ({ failure: { message: error.message, code: error.code, terminal: error.terminal } })),
+    [name, value]).then(unwrap);
+    const beforeFirst = () => child().evaluate(() => window.pcjsGuestTest.first());
+    const battery = data => Buffer.from([...data.slice(0x10, 0x32), ...data.slice(0x33)]).toString('hex');
+    const byte = (record, address) => Buffer.from(record.payloadHex, 'hex')[address - (address < 0x32 ? 0x10 : 0x11)];
+    const markers = [[0x34, 0x59], [0x3f, 0x73]];
+    const probe = new Uint8Array(368640);
+    probe.set([...markers.flatMap(([address, value]) => [0xb0, address, 0xe6, 0x70, 0xb0, value, 0xe6, 0x71]),
+      0xbb, 0, 0, ...Array.from('R1B WRITTEN', ch => [0xb8, ch.charCodeAt(0), 0x0e, 0xcd, 0x10]).flat(), 0xeb, 0xfe]);
+    probe.set([0x55, 0xaa], 510);
+    const putFloppy = (input, data, id) => ({ ...input, media: { ...input.media,
+      floppies: input.media.floppies.map((_, i) => i ? null : {
+        id, controller: part(input.definition, 'fdc').id, slot: 'A', readOnly: true,
+        capacityKiB: 360, chs: [40, 2, 9, 512], data: Array.from(data),
+      }) } });
+    const captureCanary = () => page.evaluate(async () => {
+      const { exports, ...result } = await window.vm.command('capture');
+      return { result, exports: exports.map(row => ({ slot: row.slot, bytes: row.bytes.byteLength,
+        first: new Uint8Array(row.bytes)[512] })) };
+    });
+    const timing = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const keys = async (...scan) => {
+      for (const make of scan) {
+        await command('scan', [make]);
+        await timing(55);
+        await command('scan', [make | 0x80]);
+        await timing(95);
+      }
+    };
+    const waitText = (pattern, timeout = 45_000) => child().waitForFunction(
+      source => new RegExp(source, 'i').test(window.pcjsGuestTest.text()), pattern, { timeout });
+    async function bootDos() {
+      await waitText('Enter new date|(?:^|\\n)A(?::[\\\\/]?)?>\\s*$', 55_000);
+      if (await child().evaluate(() => /Enter new date/i.test(window.pcjsGuestTest.text()))) {
+        await keys(28);
+        await waitText('Enter new time');
+        await keys(28);
+      }
+      await waitText('(?:^|\\n)A(?::[\\\\/]?)?>\\s*$');
+      await keys(47, 18, 19);
+      await waitText('(?:^|\\n)A(?::[\\\\/]?)?>ver\\s*$', 5_000);
+      await keys(28);
+      await waitText('DOS Version\\s+3[.,]30', 8_000);
+    }
+    const captureRecord = async phase => {
+      await page.waitForFunction(async () => !(await window.vm.command('status')).busy);
+      await command('stop');
+      const { result } = await captureCanary();
+      assert(result.nvram, `${phase}: ${result.nvramError ?? 'no raw record'}`);
+      assert.equal(result.nvram.sha256, await rawNvramDigest(result.nvram));
+      return result.nvram;
+    };
+    async function runGuestSetup(board, input) {
+      const initialized = await launch(input, rawNvramCodec);
+      assert.equal(initialized.nvramCodec, rawNvramCodec);
+      topology(initialized.effective, input.definition);
+      await command('start');
+      await child().waitForFunction(() => window.pcjsGuestTest.first());
+      const initial = await beforeFirst();
+      if (board === 'ibm') {
+        await waitText('select an option|system checkout|set[ -]?up');
+      } else {
+        await timing(18_000);
+        await keys(59); // Only the Initial COMPAQ diagnostics launch acknowledges POST.
+        await timing(7_000);
+        await keys(31, 18, 20, 22, 25, 28);
+        await timing(3_000);
+        for (const scan of [[28], [28], [28], [28], [49, 28], [7, 28], [3, 28], [28], [49, 28], [28]]) {
+          await keys(...scan);
+          await timing(1_250);
+        }
+        await timing(17_000);
+      }
+      const setup = await captureRecord('after Setup');
+      const [address, mask, configured] = board === 'ibm' ? [0x33, 0x40, 0] : [0x14, 0x30, 0x10];
+      assert.equal(byte(setup, address) & mask, configured);
+      assert.notEqual(initial.cmos[address] & mask, configured);
+      for (const [location, value] of markers) assert.notEqual(byte(setup, location), value);
+      return setup;
+    }
+    async function bootProbe(input, seed) {
+      await launch(putFloppy(input, probe, 'r1b-guest-probe'), rawNvramCodec, seed);
+      await command('start');
+      await waitText('R1B WRITTEN|304-Keyboard or System Unit Error|RESUME\\s*=\\s*"F1"');
+      const evidence = await child().evaluate(() => {
+        const text = window.pcjsGuestTest.text();
+        return /R1B WRITTEN/.test(text) ? 'written' :
+          /304-Keyboard or System Unit Error/i.test(text) ? 'POST 304' : 'POST requested F1';
+      });
+      assert.equal(evidence, 'written', 'POST must boot the probe without acknowledging a firmware warning');
+      const written = await captureRecord('after guest port writes');
+      for (const [address, value] of markers) assert.equal(byte(written, address), value);
+      return written;
+    }
+    async function verifyColdDos(input, written) {
+      const dos = await readFile(guestDos);
+      assert.equal(dos.length, 368640, 'Use an authorized bootable 360 KiB DOS floppy');
+      await launch(putFloppy(input, dos, 'r1b-private-dos'), rawNvramCodec, written);
+      await command('start');
+      await child().waitForFunction(() => window.pcjsGuestTest.first());
+      const cold = await beforeFirst();
+      assert.equal(cold.cycles, 0);
+      assert(battery(cold.cmos) === written.payloadHex, 'Cold pre-POST bytes did not match the saved record');
+      await bootDos();
+      const actual = await child().evaluate(() => window.pcjsGuestTest.cmos());
+      for (const [address, value] of markers) assert.equal(actual[address], value);
+      const afterDos = await captureRecord('after cold DOS');
+      for (const [address, value] of markers) assert.equal(byte(afterDos, address), value);
+    }
+
+    await t.test('raw CMOS runs before the first instruction and exports a dirty disk even on refusal', async () => {
+      const request = rawCanaryRequest(true), input = payload(request);
+      const canaryIdle = attached => page.waitForFunction(async attached => {
+        const status = await window.vm.command('status');
+        return !status.busy && status.floppies[0].changed && (!attached || status.generation > 0);
+      }, attached);
+      assert.equal((await launch(input)).nvramCodec, undefined);
+      await command('start');
+      await canaryIdle(true);
+      await command('stop');
+      assert(!Object.hasOwn((await captureCanary()).result, 'nvram'), 'Unnegotiated capture is unchanged');
+
+      await assert.rejects(launch(input, rawNvramCodec, undefined, true), { code: 'nvram-topology' });
+      assert.equal((await launch(input, rawNvramCodec)).nvramCodec, rawNvramCodec);
+      assert.equal(await beforeFirst(), null);
+      await command('start');
+      await child().waitForFunction(() => window.pcjsGuestTest.first());
+      const initial = await beforeFirst();
+      assert.equal(initial.cycles, 0);
+      await canaryIdle(true);
+      await command('stop');
+      const { result: { nvram: record } } = await captureCanary();
+      assert.equal(record.sha256, await rawNvramDigest(record));
+      assert.equal(record.payloadHex, battery(initial.cmos));
+      assert.equal(initial.cmos[0x34], 0xff);
+
+      const bytes = Buffer.from(record.payloadHex, 'hex');
+      bytes[0x34 - 0x11] = 0x66;
+      bytes[0x3f - 0x11] = 0x37;
+      const saved = { ...record, payloadHex: bytes.toString('hex') };
+      saved.sha256 = await rawNvramDigest(saved);
+      await assert.rejects(launch(input, rawNvramCodec, { ...saved, sha256: '0'.repeat(64) }), { code: 'nvram-invalid' });
+      assert.equal(await beforeFirst(), null);
+      const wrong = { ...saved, payloadHex: `00${saved.payloadHex.slice(2)}` };
+      wrong.sha256 = await rawNvramDigest(wrong);
+      await launch(input, rawNvramCodec, wrong);
+      await assert.rejects(command('start'), { code: 'nvram-topology' });
+      assert.equal(await beforeFirst(), null);
+      await launch(input, rawNvramCodec, saved);
+      await child().evaluate(() => window.pcjsGuestTest.failPower());
+      await assert.rejects(command('start'), { code: 'bus-initialization' });
+      assert.equal(await beforeFirst(), null);
+
+      await launch(input, rawNvramCodec, saved);
+      await command('start');
+      await child().waitForFunction(() => window.pcjsGuestTest.first());
+      const first = await beforeFirst();
+      assert.equal(first.cycles, 0);
+      assert.equal(first.address, initial.address);
+      assert.equal(battery(first.cmos), saved.payloadHex);
+      for (const address of [0x01, 0x03, 0x05, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x32])
+        assert.equal(first.cmos[address], initial.cmos[address]);
+      await canaryIdle(true);
+      await command('stop');
+      await child().evaluate(() => window.pcjsGuestTest.mediaBusy(true));
+      await assert.rejects(command('capture'), { code: 'media-busy', terminal: false });
+      assert.equal((await command('status')).state, 'paused');
+      await child().evaluate(() => window.pcjsGuestTest.mediaBusy(false));
+      const failure = await captureCanary();
+      assert.deepEqual(failure.result, { state: 'disposed', nvramError: 'nvram-checksum' });
+      assert.deepEqual(failure.exports.find(row => row.slot === 'A'), { slot: 'A', bytes: 368640, first: 0x42 });
+      assert.deepEqual(failure.exports.find(row => row.slot === 0), { slot: 0, bytes: 615 * 4 * 17 * 512, first: 0x34 });
+
+      const diskless = payload(rawCanaryRequest(false));
+      await launch(diskless, rawNvramCodec);
+      await command('start');
+      await canaryIdle(false);
+      await command('stop');
+      const noHdc = await captureCanary();
+      assert.equal(noHdc.result.nvram.codec, rawNvramCodec);
+      assert.deepEqual(noHdc.exports.map(row => row.slot), ['A']);
+    });
+
+    for (const board of process.env.PCJS_ABI3_RAW_VARIANTS_ONLY ? [] : ['ibm', 'compaq']) {
+      await t.test(`raw CMOS cold replay in real ${board} CGA Setup and DOS`, {
+        skip: (!nvramFixtures || !guestDos) && 'Set PCJS_ABI3_NVRAM_FIXTURES and PCJS_ABI3_RAW_GUEST_DOS to authorized test media',
+      }, async t => {
+        const fixture = await readDiagnosticsFixture(nvramFixtures, board);
+        const request = generatedDiagnosticsRequest(fixture);
+        const input = {
+          ...payload({ ...request, media: { floppies: [null, null], hardDisks: [null, null] } }),
+          media: Object.fromEntries(Object.entries(request.media).map(([controller, slots]) => [
+            controller, slots.map(row => {
+              if (!row) return null;
+              const { bytes, ...rest } = row;
+              return Array.isArray(bytes) ? { ...rest, data: bytes } : { ...rest, length: bytes };
+            }),
+          ])),
+        };
+        assert(manifest.generatedRawNvram.bindings.some(row =>
+          row.definitionDigest === request.definition.digest), 'Guest fixture did not enroll in the test-only build');
+        const setup = await runGuestSetup(board, input);
+        t.diagnostic(`Setup changed the expected field and produced a checksum-valid raw record for ${setup.definitionDigest}`);
+
+        const written = await bootProbe(input, setup);
+        t.diagnostic('Booted guest wrote two non-legacy CMOS bytes; capture retained both.');
+        await verifyColdDos(input, written);
+      });
+    }
+
+    for (const { name, request } of await readGuestVariants(process.env.PCJS_ABI3_RAW_VARIANTS)) {
+      await t.test(`exploratory raw guest ${name}`, { skip: !guestDos }, async t => {
+        let setup;
+        const recipe = request.definition.generation.recipe.id;
+        if (recipe === 'ibm-at-cga' && nvramFixtures) {
+          const diagnostics = await readFile(join(nvramFixtures, 'ibm-diagnostics.img'));
+          assert.equal(diagnostics.length, 368640);
+          setup = await runGuestSetup('ibm', putFloppy(request, diagnostics, 'r1b-private-ibm-setup'));
+          t.diagnostic('IBM Diagnostics set the Setup-completed marker.');
+        } else if (recipe === 'deskpro-cga' && part(request.definition, 'video').model === 'cga' && nvramFixtures) {
+          const diagnostics = await readFile(join(nvramFixtures, 'compaq-setup.img'));
+          assert.equal(diagnostics.length, 368640);
+          setup = await runGuestSetup('compaq', putFloppy(request, diagnostics, 'r1b-private-compaq-setup'));
+          t.diagnostic('COMPAQ SETUP selected 40 columns.');
+        }
+        const written = await bootProbe(request, setup);
+        t.diagnostic(`The guest executed and captured both port-written markers for ${written.definitionDigest}.`);
+        await verifyColdDos(request, written);
+        if (name === 'deskpro-rev-f-cga' && setup) {
+          const value = 2, codec = 'pcx86-at-cmos-v1';
+          const { definitionDigest, biosSha256 } = setup;
+          const legacy = { codec, definitionDigest, biosSha256, value,
+            sha256: sha(`${codec}:${definitionDigest}:${biosSha256}:${value}`) };
+          const adopted = await bootProbe(request, legacy);
+          assert.equal(byte(adopted, 0x14) & 0x30, 0x20, 'Legacy seed selected the native 80-column width');
+          await verifyColdDos(request, adopted);
+          t.diagnostic('A separately selected legacy 80-column seed produced a raw capture and cold DOS boot.');
+        }
+      });
+    }
+    if (process.env.PCJS_ABI3_RAW_ONLY) return;
+  }
 
   const pc = fixture('ibm-pc-5150');
   const input = payload(requestFor(pc));

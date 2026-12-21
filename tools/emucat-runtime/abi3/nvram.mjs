@@ -5,10 +5,10 @@ export const generatedNvramVideo = [
     { 'model': 'ega', 'optionRomSha256': 'bf1583dd387d6e078ab3f5039bcb3f7020a66a63d5f0e57039883c5081dbbf9c' },
     { 'model': 'vga', 'optionRomSha256': '14b8506381837caa7b1b99be671fa5fac650cc74cf1de28b2d13ad1101f51a3d' },
 ];
-const ibmRev3 = '872febf7d7034bfadf72ed1936e06600eca72456b9ded41d15b7a284de20337d';
+export const ibmRev3 = '872febf7d7034bfadf72ed1936e06600eca72456b9ded41d15b7a284de20337d';
+export const compaqRevF = '834ce0ae3865e1be69c81eaedf32e7d663b4927c29dcea38748659bf15da4d43';
 const reviewedNvram = [
-    ['b9dab88ea3768d788dbac6feaa95b29f1610291742b0fc7e8fdcab99cdb46b2f', 'deskpro386',
-        '834ce0ae3865e1be69c81eaedf32e7d663b4927c29dcea38748659bf15da4d43'],
+    ['b9dab88ea3768d788dbac6feaa95b29f1610291742b0fc7e8fdcab99cdb46b2f', 'deskpro386', compaqRevF],
     ['ccef5f4323bb5d3f77800af5fa0df98bf801d1c5ab51d9c89c0bdb7c02e1d398', '5170', ibmRev3],
 ];
 const reviewedCga = '37527f661580e5a09710051cec67422abfadf31c61b841537a91e7f27be19304';

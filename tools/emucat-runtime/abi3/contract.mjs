@@ -1,6 +1,7 @@
 import { abi3ConstructionVersions, definitionLimit } from '../construction/definition.mjs';
 import { productionProfile } from '../construction/prepare.mjs';
 import { nvramCodec } from './nvram.mjs';
+import { rawNvramBindingLimit, rawNvramCodec, rawNvramErrors, rawNvramLength, rawNvramModels } from './raw-nvram.mjs';
 
 const profile = productionProfile();
 const obj = (properties, optional = []) => ({ type: 'object', additionalProperties: false,
@@ -50,6 +51,9 @@ const display = obj({ id: component, adapter: int(), monitor: nullable(int()), m
   presentationWidth: int(1, 4096), presentationHeight: int(1, 4096) });
 const cmos = nullable(obj({ floppyTypes: int(0, 255), hardDiskTypes: int(0, 255), baseKiB: int(), extendedKiB: int() }));
 const nvram = obj({ codec: one(nvramCodec), definitionDigest: sha, biosSha256: sha, value: int(1, 2), sha256: sha });
+const rawBinding = { definitionDigest: sha, deviceModel: one(...rawNvramModels), biosSha256: sha };
+const rawRecord = obj({ codec: one(rawNvramCodec), ...rawBinding, definitionVersion: one(2),
+  byteLength: one(rawNvramLength), payloadHex: text(`^[0-9a-f]{${rawNvramLength * 2}}$`, rawNvramLength * 2), sha256: sha });
 const active = one('ready', 'running', 'paused');
 const operationNames = ['initialize', ...profile.operations, ...Object.keys(profile.conditionalOperations)];
 const operation = obj({ command: one(...profile.operations, ...Object.keys(profile.conditionalOperations)),
@@ -103,13 +107,14 @@ const stateRules = {
   mountOptical: ['ready', 'running', 'paused'],
 };
 const media = obj({ floppies: list(nullable(floppy), 4, 1), hardDisks: list(nullable(hardDisk), 2) });
-const initialize = (version, file, firmware) => obj({
+const initialize = (version, file, firmware, rawMode = false) => obj({
   definition: { '$ref': `../construction/fixtures/${file}`, 'x-pcjs-maxBytes': definitionLimit, 'x-pcjs-definitionVersion': version },
-  firmware, media, nvram,
+  firmware, media, ...(rawMode ? { nvramMode: one(rawNvramCodec), nvram: either(rawRecord, nvram) } : { nvram }),
 }, ['nvram']);
+const generatedFirmware = list(generatedAsset, profile.budgets.effectiveFirmwareUses, 1);
 const payloads = {
   initialize: either(initialize(1, 'schema.json', list(asset, profile.budgets.declaredFirmwareUses)),
-    initialize(2, 'schema-v2.json', list(generatedAsset, profile.budgets.effectiveFirmwareUses, 1))),
+    initialize(2, 'schema-v2.json', generatedFirmware), initialize(2, 'schema-v2.json', generatedFirmware, true)),
   scan: { ...list(int(0, 255), 6, 1), anyOf: profile.input.scanLengths.map(length => ({ minItems: length, maxItems: length })) },
   mouse: obj({ dx: int(-127, 127), dy: int(-127, 127), buttons: int(0, 3) }),
   display: obj({ display: nullable(component) }), screenshot: obj({ display: nullable(component) }),
@@ -119,13 +124,15 @@ const payloads = {
 };
 const results = {
   initialize: obj({ state: one('ready'), definitionDigest: sha, effective, operations: list(operation, 16, 13),
-    nvramCodec: one(nvramCodec) }, ['nvramCodec']),
+    nvramCodec: one(nvramCodec, rawNvramCodec) }, ['nvramCodec']),
   status: either(obj({ state: one('transport-ready') }), status),
   display,
   screenshot: obj({ display: component, png: { 'x-pcjs-type': 'Blob', 'x-pcjs-mime': 'image/png',
     'x-pcjs-maxBytes': profile.budgets.screenshotBytes } }),
   exchange: obj({ status, exports: { ...exportRows, maxItems: 1 } }),
-  capture: obj({ state: one('disposed'), exports: exportRows, nvram: nullable(nvram) }, ['nvram']),
+  capture: either(obj({ state: one('disposed'), exports: exportRows, nvram: nullable(nvram) }, ['nvram']),
+    obj({ state: one('disposed'), exports: exportRows, nvram: rawRecord }),
+    obj({ state: one('disposed'), exports: exportRows, nvramError: one(...rawNvramErrors) })),
   dispose: disposed,
   audio: playback,
 };
@@ -138,7 +145,7 @@ const codes = {
     'required_disk_rom', 'disk_slots', 'disk_geometry', 'peripheral_port', 'component_reference', 'required_capabilities',
     'audio_resources', 'optical_controller'],
   integrity: ['digest_mismatch'], capability: ['capability-unavailable'], asset: ['asset-integrity'],
-  media: ['media-geometry', 'media-busy', 'capture-unstable', 'nvram-invalid', 'nvram-checksum'],
+  media: ['media-geometry', 'media-busy', 'capture-unstable', ...rawNvramErrors],
   device: ['bus-initialization', 'device-readiness', 'display-unavailable', 'input-backpressure', 'native-failure'],
   lifecycle: ['invalid-state', 'cancelled', 'timeout'],
   protocol: ['invalid-input', 'bad-envelope', 'wrong-session', 'out-of-order', 'operation-in-progress', 'invalid-response'],
@@ -214,10 +221,13 @@ export function manifestSchema() {
       recipe: obj({ id: one('pcjs-emucat-gulp-advanced-v3'), sha256: sha }), lockSha256: sha, inputsSha256: sha,
       artifacts: obj(Object.fromEntries(['LICENSE.txt', 'NOTICE.txt', 'pcx86.js', 'runtime.css', 'runtime.html']
         .map(name => [name, artifact]))), license: one('LICENSE.txt'), notice: one('NOTICE.txt'),
-      nvramCodec: one(nvramCodec), generatedNvram: one(true), generatedNvramVideo: nvramVideo },
-    ['nvramCodec', 'generatedNvram', 'generatedNvramVideo']),
+      nvramCodec: one(nvramCodec), generatedNvram: one(true), generatedNvramVideo: nvramVideo,
+      generatedRawNvram: obj({ codec: one(rawNvramCodec),
+        bindings: { ...list(obj(rawBinding), rawNvramBindingLimit, 1), uniqueItems: true } }) },
+    ['nvramCodec', 'generatedNvram', 'generatedNvramVideo', 'generatedRawNvram']),
     dependentSchemas: {
       generatedNvramVideo: { required: ['generatedNvram', 'nvramCodec'],
         properties: { constructionVersions: one(abi3ConstructionVersions) } },
+      generatedRawNvram: { properties: { constructionVersions: one(abi3ConstructionVersions) } },
     } };
 }

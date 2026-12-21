@@ -160,11 +160,12 @@ function genericKey(sequence, model) {
     return null;
 }
 
-async function initializeConstruction(request, ownsBuffers = false, nvram = null) {
+async function initializeConstruction(request, ownsBuffers = false, nvram = null, authorizeRawNvram = undefined) {
     if (genericDispose) throw failure('instance-in-use', 'Only one construction may be active per document.');
     genericDispose = dispose;
     let namespace = '', timeout, rejectReadiness, fdcPart, keyboardModel, entries, mouse, mouseSerial, compaqRAM, speaker, executing = false;
-    let displays = [], soundOutput, optical;
+    let displays = [], soundOutput, optical, verifyRawDevices;
+    const rawNvram = !!authorizeRawNvram;
     const listeners = new AbortController();
     const held = new Map();
     function release() {
@@ -312,6 +313,15 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
                 throw failure('bus-initialization', 'Effective native video card, VRAM or aperture differs from the definition.', part);
         }
     }
+    function verifyPowerAndWiring(beforeStart) {
+        // Computer can log a component's power exception and continue powering the CPU.
+        if (ownsBuffers && Component.getComponents(`${namespace}.`).some(device => !device.flags.initDone))
+            throw failure('bus-initialization', 'A native component did not complete power-on.');
+        if (!beforeStart && !cpu.flags.running) throw failure('bus-initialization', 'Native CPU did not start.');
+        if (mouse && mouse.componentDevice !== mouseSerial)
+            throw failure('bus-initialization', 'Native serial mouse did not bind to its declared adapter.');
+        verifyPoweredMemory();
+    }
     async function execute(name, payload) {
         switch (name) {
         case 'status': return nativeStatus();
@@ -325,15 +335,16 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
             return nativeStatus();
         case 'start':
             try {
-                operate('start', nvram ? () => nvram['restore'](fdc.chipset) : undefined);
+                operate('start', nvram ? () => {
+                    if (rawNvram) {
+                        verifyPowerAndWiring(true);
+                        verifyRawDevices(true);
+                    }
+                    nvram['restore'](fdc.chipset);
+                } : undefined);
                 updateOpticalSlot();
-                // Native Computer logs a component's power exception and can still start the CPU.
-                if (ownsBuffers && Component.getComponents(`${namespace}.`).some(device => !device.flags.initDone))
-                    throw failure('bus-initialization', 'A native component did not complete power-on.');
-                if (!cpu.flags.running) throw failure('bus-initialization', 'Native CPU did not start.');
-                if (mouse && mouse.componentDevice !== mouseSerial)
-                    throw failure('bus-initialization', 'Native serial mouse did not bind to its declared adapter.');
-                verifyPoweredMemory();
+                if (!rawNvram) verifyPowerAndWiring(false);
+                else if (!cpu.flags.running) throw failure('bus-initialization', 'Native CPU did not start.');
             } catch (error) {
                 await dispose();
                 throw error;
@@ -449,7 +460,8 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
             const before = generation;
             const mounted = ownsBuffers ? fdc.aDrives.slice(0, bayCount).map(drive =>
                 [drive.disk, floppyMeta.get(drive.disk)?.generation]) : [];
-            let hard, exports;
+            let hard, exports, nvramRecord, nvramError;
+            if (rawNvram) verifyRawDevices(false);
             try {
                 hard = capture();
                 if (hard['busy']) return nativeStatus();
@@ -459,14 +471,28 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
                 error.cause = cause;
                 throw error;
             }
-            const nvramRecord = nvram ? await nvram['capture'](fdc.chipset) : undefined;
+            if (nvram) {
+                try {
+                    nvramRecord = await nvram['capture'](fdc.chipset);
+                } catch (cause) {
+                    if (!rawNvram) throw cause;
+                    if (!['nvram-invalid', 'nvram-checksum', 'nvram-topology'].includes(cause?.['code'])) {
+                        const error = failure('nvram-invalid', 'The NVRAM capture could not be completed.');
+                        error.cause = cause;
+                        throw error;
+                    }
+                    nvramError = cause['code'];
+                }
+            }
             ensure();
-            if (before !== generation || cpu.flags.running || floppyBusy() || mounted.some(([disk, writes], index) =>
+            if (before !== generation || cpu.flags.running || floppyBusy() || (rawNvram && status()['busy']) ||
+                mounted.some(([disk, writes], index) =>
                 disk !== fdc.aDrives[index].disk || writes !== floppyMeta.get(disk)?.generation))
                 throw failure('capture-unstable', 'Media changed during capture.');
+            if (rawNvram) verifyRawDevices(false);
             await dispose();
             return { 'state': 'disposed', 'exports': exports, ...(hard['image'] && { 'image': hard['image'] }),
-                ...(nvram !== null && { 'nvram': nvramRecord }) };
+                ...(nvramError ? { 'nvramError': nvramError } : nvram && { 'nvram': nvramRecord }) };
         }
         default:
             throw failure('invalid-input', 'Unknown construction operation.');
@@ -488,6 +514,7 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
     }
     try {
         const plan = await (ownsBuffers ? prepareTransferredConstruction : prepareConstruction)(request, listeners.signal);
+        if (authorizeRawNvram) nvram = await authorizeRawNvram(plan.definition);
         if (genericDispose !== dispose) throw failure('device-readiness', 'Construction was cancelled.');
         const parts = plan.definition['components'];
         const find = type => parts.find(p => p['type'] === type);
@@ -604,14 +631,32 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
                 throw failure('media-geometry', 'Native hard disk type does not match the selection.', hdcPart);
             attach(hardSelection.bytes, true);
         }
-        const cmos = cmosReport();
-        if (cmos) {
-            const types = plan.floppyTypes.map(size => size === 1440 ? 4 : size === 1200 ? 2 : 1);
-            const type = hardSelection?.type ?? 0;
-            if (cmos['floppyTypes'] !== ((types[0] << 4) | (types[1] ?? 0)) ||
-                cmos['hardDiskTypes'] !== (Math.min(type, 15) << 4) ||
-                (type > 15 && chipset.abCMOSData[ChipSet.CMOS.ADDR.EXTHDRIVE0] !== type))
+        const floppyTypes = plan.floppyTypes.map(size => size === 1440 ? 4 : size === 1200 ? 2 : 1);
+        const floppyCmos = (floppyTypes[0] << 4) | (floppyTypes[1] ?? 0);
+        const hardType = hardSelection?.type ?? 0;
+        function verifyCmosDriveTypes(cmos) {
+            if (!cmos || cmos['floppyTypes'] !== floppyCmos || cmos['hardDiskTypes'] !== (Math.min(hardType, 15) << 4) ||
+                (hardType > 15 && chipset.abCMOSData[ChipSet.CMOS.ADDR.EXTHDRIVE0] !== hardType))
                 throw failure('media-geometry', 'Native AT CMOS drive types differ from the selected topology.');
+        }
+        const cmos = cmosReport();
+        if (cmos) verifyCmosDriveTypes(cmos);
+        if (rawNvram) {
+            const primary = hardSelection && { type: hardSelection.type, chs: hardSelection.chs };
+            const table = hdcPart?.['table'];
+            verifyRawDevices = starting => {
+                const drive = hdc?.aDrives[0];
+                if (primary ? !hdc || !hdc.fATC || hdc.fATAPI || hdc.aDrives.length !== 1 ||
+                    !drive || !disk || drive.disk !== disk || drive.type !== primary.type ||
+                    DRIVE_CTRLS[hdc.iDriveCtrl] !== table || !same(disk.info(), primary.chs) ||
+                    !same([drive.nCylinders, drive.nHeads, drive.nSectors, drive.cbSector], primary.chs) :
+                    hdc || disk || geometry)
+                    throw failure(starting ? 'media-geometry' : 'capture-unstable', 'Native HDD selection changed.');
+                if (!cmp.flags.powered || !cpu.flags.powered || cpu.flags.running || !chipset.flags.powered ||
+                    fdc.chipset !== chipset || chipset.model !== ChipSet.MODELS[nvram['deviceModel']])
+                    throw failure(starting ? 'bus-initialization' : 'capture-unstable', 'Native CMOS device is not powered and paused.');
+                if (starting) verifyCmosDriveTypes(cmosReport());
+            };
         }
         for (const [index, selected] of plan.floppies.entries()) {
             if (selected) floppyHooks['exchange'](index, selected, selected['chs']);

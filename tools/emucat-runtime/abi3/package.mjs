@@ -28,13 +28,20 @@ export function digestProfile(options) {
   return { ...profile, sha256: sha256(canonicalProfile(profile)) };
 }
 
+export function verifyRawBindings(capability) {
+  assert(matchWire(manifestSchema().properties.generatedRawNvram, capability), 'Invalid raw NVRAM capability');
+  const digests = capability.bindings.map(entry => entry.definitionDigest);
+  assert.equal(new Set(digests).size, digests.length, 'Duplicate raw NVRAM definition digest');
+}
+
 export function packAbi3(manifest, files) {
   keys(manifest, ['schemaVersion', 'engine', 'engineVersion', 'engineBaseline', 'sourceRepository', 'sourceCommit',
     'release', 'bridgeProtocol', 'adapterCompatibility', 'constructionVersions', 'constructionProfile', 'toolchain',
     'buildMode', 'recipe', 'lockSha256', 'inputsSha256', 'artifacts', 'license', 'notice',
     ...(Object.hasOwn(manifest, 'nvramCodec') ? ['nvramCodec'] : []),
     ...(Object.hasOwn(manifest, 'generatedNvram') ? ['generatedNvram'] : []),
-    ...(Object.hasOwn(manifest, 'generatedNvramVideo') ? ['generatedNvramVideo'] : [])]);
+    ...(Object.hasOwn(manifest, 'generatedNvramVideo') ? ['generatedNvramVideo'] : []),
+    ...(Object.hasOwn(manifest, 'generatedRawNvram') ? ['generatedRawNvram'] : [])]);
   if (Object.hasOwn(manifest, 'nvramCodec')) assert.equal(manifest.nvramCodec, nvramCodec);
   if (Object.hasOwn(manifest, 'generatedNvram')) {
     assert.equal(manifest.generatedNvram, true);
@@ -46,6 +53,10 @@ export function packAbi3(manifest, files) {
     const video = manifest.generatedNvramVideo;
     assert(matchWire(manifestSchema().properties.generatedNvramVideo, video), 'Invalid generated NVRAM video list');
     assert.equal(new Set(video.map(entry => entry.model)).size, video.length, 'Duplicate generated NVRAM video model');
+  }
+  if (Object.hasOwn(manifest, 'generatedRawNvram')) {
+    assert.deepEqual(manifest.constructionVersions, abi3ConstructionVersions);
+    verifyRawBindings(manifest.generatedRawNvram);
   }
   assert.equal(manifest.schemaVersion, 3);
   assert.equal(manifest.engine, 'pcx86');

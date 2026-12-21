@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { nvramHooks } from './nvram.mjs';
+import { rawNvramCodec, rawNvramDigest, rawNvramHooks } from './raw-nvram.mjs';
+import { sha } from '../construction/test-data.mjs';
 import { matchWire } from './validate.mjs';
 import { wire } from './contract.mjs';
 
@@ -156,4 +158,134 @@ test('generated IBM option ROM eligibility is limited to the exact board and sin
         assert.equal(await nvramHooks(...args), null, why);
         await assert.rejects(nvramHooks(...args, saved), { code: 'nvram-invalid' }, why);
     }
+});
+
+function rawFixture([model, digest, biosSha256] = ibm, video = 'cga', driveType = 0) {
+    const components = [
+        { type: 'chipset', model },
+        { type: 'video', model: video },
+        { type: 'rom', id: 'rom', role: 'bios', firmware: 'use' },
+    ];
+    const media = { hardDisks: [] };
+    if (driveType) {
+        const chs = [615, 4, 17, 512], table = model === '5170' ? 'AT' : 'COMPAQ';
+        components.push({ id: 'hdc', type: 'hdc', interface: 'at-pio', table,
+            slots: [{ constraint: { type: driveType, chs } }, { constraint: null }] });
+        media.hardDisks.push({ slot: 0, controller: 'hdc', driveType, table, chs: [...chs] }, null);
+    }
+    return {
+        definition: { version: 2, digest, components },
+        firmware: [{ role: 'bios', use: 'use', consumer: 'rom', decoded: { sha256: biosSha256 } },
+            { role: 'video-font', decoded: { sha256: '37527f661580e5a09710051cec67422abfadf31c61b841537a91e7f27be19304' } }],
+        media, bindings: [{ definitionDigest: digest, deviceModel: model, biosSha256 }],
+    };
+}
+const rawHooks = ({ definition, firmware, media, bindings }, record) =>
+    rawNvramHooks(definition, firmware, media, record, bindings);
+const projectRam = data => [...data.slice(0x10, 0x32), ...data.slice(0x33)].map(value => value ?? 255);
+
+test('raw NVRAM projects all 47 bytes in address order without reading or writing excluded state', async () => {
+    const native = seed(), { abCMOSData: data } = native;
+    const target = rawFixture();
+    const initial = await rawHooks(target);
+    initial.restore(native);
+    assert(!Object.hasOwn(data, 0x33), 'Initial does not fill native holes');
+    for (let i = 0; i < 0x40; i++) {
+        if (![0x10, 0x12, 0x14, 0x15, 0x16, 0x17, 0x18, 0x33, 0x37].includes(i)) data[i] = i + 0x80;
+    }
+    delete data[0x37];
+    native.updateCMOSChecksum();
+    const record = await initial.capture(native);
+    assert.equal(record.payloadHex, Buffer.from(projectRam(data)).toString('hex'));
+    assert.equal(record.payloadHex.length, 94);
+    assert.equal(record.payloadHex.slice(-26, -24), 'ff');
+    const canonical = `["${rawNvramCodec}","5170",2,"${ibm[1]}","${ibm[2]}",47,"${record.payloadHex}"]`;
+    assert.equal(record.sha256, sha(canonical));
+    const cold = seed();
+    cold.abCMOSData[0x0f] = 0xa2;
+    cold.abCMOSData[0x32] = 0x20;
+    cold.updateCMOSChecksum = () => assert.fail('Raw restore must not recompute the BIOS checksum');
+    const excluded = [...cold.abCMOSData.slice(0, 0x10), cold.abCMOSData[0x32]];
+    const restored = await rawHooks(target, record);
+    restored.restore(cold);
+    assert.deepEqual([...cold.abCMOSData.slice(0, 0x10), cold.abCMOSData[0x32]], excluded);
+    assert.deepEqual(await restored.capture(cold), record);
+    await assert.rejects(initial.capture(cold), { code: 'nvram-invalid' });
+});
+
+test('raw restore refuses malformed native bytes, checksum and powered topology atomically', async () => {
+    const target = rawFixture(ibm, 'cga', 20);
+    const native = seed();
+    native.abCMOSData[0x12] = 0xf0;
+    native.abCMOSData[0x19] = 20;
+    native.updateCMOSChecksum();
+    const active = await rawHooks(target);
+    active.restore(native);
+    native.abCMOSData[0x30] = 0xa2;
+    const record = await active.capture(native);
+    for (const [address, value, code] of [[0x10, 0x44, 'nvram-topology'], [0x12, 0, 'nvram-topology'],
+        [0x14, 0x51, 'nvram-topology'], [0x18, 1, 'nvram-topology'], [0x19, 21, 'nvram-topology'],
+        [0x2f, 0, 'nvram-checksum']]) {
+        const bytes = Buffer.from(record.payloadHex, 'hex');
+        bytes[address - 0x10] = value;
+        const bad = { ...record, payloadHex: bytes.toString('hex') };
+        bad.sha256 = await rawNvramDigest(bad);
+        const hooks = await rawHooks(target, bad);
+        const before = native.abCMOSData.slice();
+        assert.throws(() => hooks.restore(native), { code });
+        assert.deepEqual(native.abCMOSData, before);
+    }
+    const restore = await rawHooks(target, record);
+    for (const value of [undefined, null, NaN, -0, -1, 256, 1.5, '7']) {
+        native.abCMOSData[0x3f] = value;
+        const before = native.abCMOSData.slice();
+        assert.throws(() => restore.restore(native), { code: 'nvram-invalid' });
+        assert.deepEqual(native.abCMOSData, before);
+        await assert.rejects(active.capture(native), { code: 'nvram-invalid' });
+    }
+    Object.defineProperty(native.abCMOSData, 0x3f, { value: 7, writable: false });
+    const before = native.abCMOSData.slice();
+    assert.throws(() => restore.restore(native), { code: 'nvram-invalid' });
+    assert.deepEqual(native.abCMOSData, before);
+    assert.throws(() => restore.restore({ abCMOSData: new Uint8Array(64) }), { code: 'nvram-invalid' });
+    assert.throws(() => restore.restore({ abCMOSData: Array(65) }), { code: 'nvram-invalid' });
+});
+
+test('raw admission requires the exact v2 board, verified BIOS use and effective hard disk', async () => {
+    for (const [code, alter] of [
+        ['nvram-invalid', target => target.definition.version = 1],
+        ['nvram-invalid', target => target.definition.digest = '0'.repeat(64)],
+        ['nvram-invalid', target => target.definition.components[0].model = 'deskpro386'],
+        ['nvram-invalid', target => target.firmware[0].decoded.sha256 = '0'.repeat(64)],
+        ['nvram-invalid', target => target.firmware[0].consumer = 'wrong'],
+        ['nvram-invalid', target => target.bindings = []],
+        ['nvram-topology', target => target.media.hardDisks[0] = null],
+        ['nvram-topology', target => target.media.hardDisks[1] = { ...target.media.hardDisks[0], slot: 1 }],
+        ['nvram-topology', target => target.media.hardDisks[0].chs = [615, 17, 4, 512]],
+        ['nvram-topology', target => target.media.hardDisks[0].driveType = 3],
+        ['nvram-topology', target => target.definition.components.push({ type: 'atapi' })],
+    ]) {
+        const target = rawFixture(ibm, 'cga', 2);
+        alter(target);
+        await assert.rejects(rawHooks(target), { code });
+    }
+});
+
+test('only the exact CGA Rev F compatibility rule accepts a legacy width seed', async () => {
+    const native = seed(), cold = seed();
+    const target = rawFixture(compaq);
+    const semantic = await (await fixture(compaq, undefined, 2)).capture({
+        ...native, abCMOSData: native.abCMOSData.map((value, i) => i === 0x14 ? value + 0x10 : i === 0x2f ? value + 0x10 : value),
+    });
+    const adopted = await rawHooks(target, semantic);
+    adopted.restore(cold);
+    assert.equal(cold.abCMOSData[0x14], 0x51);
+    const raw = await adopted.capture(cold);
+    assert.equal(raw.codec, rawNvramCodec);
+    assert.equal(raw.payloadHex.slice(8, 10), '51');
+    const nonCga = await rawHooks(rawFixture(compaq, 'vga'), raw);
+    assert.throws(() => nonCga.restore(native), { code: 'nvram-topology' });
+    cold.abCMOSData[0x14] = 0x71;
+    cold.updateCMOSChecksum();
+    await assert.rejects(adopted.capture(cold), { code: 'nvram-topology' });
 });

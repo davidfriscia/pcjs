@@ -9,7 +9,8 @@ import {
 } from './package-runtime.mjs';
 import { wire } from './abi3/contract.mjs';
 import { generatedNvramVideo, nvramCodec } from './abi3/nvram.mjs';
-import { digestProfile, packAbi3, runtimeFiles } from './abi3/package.mjs';
+import { rawNvramBindings, rawNvramCodec } from './abi3/raw-nvram.mjs';
+import { digestProfile, packAbi3, runtimeFiles, verifyRawBindings } from './abi3/package.mjs';
 import { abi3ConstructionVersions, engineBaseline } from './construction/definition.mjs';
 
 const root = fileURLToPath(new URL('./', import.meta.url));
@@ -24,9 +25,10 @@ const auxiliaries = [
 const recipePath = 'tools/emucat-runtime/';
 const [mode, release, outputPath] = process.argv.slice(2);
 const construction = mode === '--construction-harness';
+const abi3GuestTest = mode === '--abi3-guest-test';
 const abi3Preview = mode === '--abi3-integration-preview';
 const abi3Release = mode === '--abi3-release';
-const abi3 = abi3Preview || abi3Release;
+const abi3 = abi3GuestTest || abi3Preview || abi3Release;
 const generic = construction || abi3;
 const releaseBuild = mode === '--release' || abi3Release;
 assert(process.argv.length === 5 &&
@@ -34,10 +36,13 @@ assert(process.argv.length === 5 &&
   'Usage: npm run build -- <mode> pcx86-emucat-<version> <new-output-directory>');
 const constructionFiles = ['construction/fixtures/schema.json', 'construction/fixtures/schema-v2.json', 'construction/definition.mjs',
   'construction/prepare.mjs', 'construction/registry.js'];
-if (abi3) recipeFiles.push(...constructionFiles, ...['bridge.js', 'contract.mjs', 'nvram.mjs', 'package.mjs', 'runtime.html', 'validate.mjs']
+if (abi3) recipeFiles.push(...constructionFiles, ...['bridge.js', 'contract.mjs', 'nvram.mjs', 'raw-nvram.mjs', 'package.mjs', 'runtime.html', 'validate.mjs']
   .map(name => `abi3/${name}`));
+if (abi3GuestTest) recipeFiles.push('abi3/guest-test.js');
 if (construction) {
   assert(release === 'pcx86-emucat-construction-preview', 'Use the construction harness preview identifier');
+} else if (abi3GuestTest) {
+  assert(release === 'pcx86-emucat-abi3-guest-test-preview', 'Use the ABI 3 guest test identifier');
 } else if (abi3Preview) {
   assert.equal(`${process.platform}-${process.arch}`, 'linux-x64');
 } else {
@@ -47,19 +52,22 @@ if (construction) {
 }
 if (abi3) {
   assert(release.startsWith('pcx86-emucat-abi3-'), 'Use an ABI 3 release identifier');
-  assert.equal(release.endsWith('-preview'), abi3Preview, 'Preview identifiers must end in -preview');
+  assert.equal(release.endsWith('-preview'), abi3Preview || abi3GuestTest, 'Preview identifiers must end in -preview');
 }
+const bindings = abi3GuestTest ? JSON.parse(await readFile(process.env.PCJS_ABI3_GUEST_TEST_BINDINGS, 'utf8')) : rawNvramBindings;
+const generatedRawNvram = bindings.length ? { codec: rawNvramCodec, bindings } : undefined;
+if (abi3GuestTest || generatedRawNvram) verifyRawBindings(generatedRawNvram);
 assert(process.env.npm_execpath, generic ? 'Run through npm' : 'Run through the pinned npm CLI');
 const npmVersion = execFileSync(process.execPath, [process.env.npm_execpath, '--version'], { encoding: 'utf8' }).trim();
 const java = spawnSync('java', ['-XshowSettings:properties', '-version'], { encoding: 'utf8' });
 if (java.error) throw java.error;
 assert.equal(java.status, 0, java.stderr);
 const javaRuntime = java.stderr.match(/java\.runtime\.version = (.*)/)?.[1];
-if (!construction && !abi3Preview) {
+if (releaseBuild || mode === '--preview') {
   assert.equal(npmVersion, toolchain.npm);
   assert(java.stderr.includes(`java.runtime.version = ${toolchain.java}`), 'Unexpected Java runtime');
 } else {
-  console.log(`${abi3Preview ? 'ABI 3 integration preview' : 'Unpackaged construction harness'}: ${process.platform}-${process.arch}, Node ${process.versions.node}, npm ${npmVersion}, Java ${javaRuntime}`);
+  console.log(`${mode}: ${process.platform}-${process.arch}, Node ${process.versions.node}, npm ${npmVersion}, Java ${javaRuntime}`);
 }
 
 const git = (...args) => execFileSync('git',
@@ -199,8 +207,10 @@ try {
       const identity = { protocol: 3, adapter: 3, release, profileSha256: digestProfile().sha256 };
       registry = harness.split(development)[0] + stripModules(recipe['abi3/validate.mjs'].toString()) +
         stripModules(recipe['abi3/nvram.mjs'].toString()) +
+        stripModules(recipe['abi3/raw-nvram.mjs'].toString()) +
+        (abi3GuestTest ? recipe['abi3/guest-test.js'].toString() : '') +
         recipe['abi3/bridge.js'].toString() +
-        `\nstartProductionBridge(JSON.parse(${JSON.stringify(JSON.stringify(identity))}), JSON.parse(${JSON.stringify(JSON.stringify(wire))}));`;
+        `\nstartProductionBridge(JSON.parse(${JSON.stringify(JSON.stringify(identity))}), JSON.parse(${JSON.stringify(JSON.stringify(wire))}), JSON.parse(${JSON.stringify(JSON.stringify(bindings))}));`;
     }
     assert.equal(hooks.split(end).length, 2, 'Unexpected engine hook closure');
     hooks = hooks.replace(end, () => `\nconst constructionSchemaV1 = JSON.parse(${JSON.stringify(schemaV1)});\n` +
@@ -233,9 +243,18 @@ try {
     await mkdir(output);
     await writeFile(join(output, 'pcx86.js'), bundle, { flag: 'wx' });
     console.log(`Construction harness pcx86.js: SHA-256 ${sha256(bundle)}`);
+  } else if (abi3GuestTest) {
+    assert(bundle.includes('pcjsGuestTest'), 'Guest observation hook was not retained');
+    await mkdir(output);
+    const metadata = { release, constructionVersions: abi3ConstructionVersions,
+      constructionProfile: digestProfile(), generatedRawNvram };
+    for (const [name, data] of Object.entries({
+      'pcx86.js': bundle, 'runtime.css': recipe['runtime.css'], 'runtime.html': recipe['abi3/runtime.html'],
+      'guest-test.json': JSON.stringify(metadata), 'LICENSE.txt': inputs['LICENSE.txt'], 'NOTICE.txt': recipe['NOTICE.txt'],
+    })) await writeFile(join(output, name), data, { flag: 'wx' });
   } else {
     assert(!bundle.includes('emuCatPCx86ConstructionHarness'), 'Generic harness leaked into ABI 2 build');
-    if (abi3) assert(bundle.includes('pcjs-connect') && !bundle.includes('emuCatPCx86'), 'Unexpected public runtime surface');
+    if (abi3) assert(bundle.includes('pcjs-connect') && !/emuCatPCx86|pcjsGuestTest/.test(bundle), 'Unexpected public runtime surface');
     const files = abi3 ? {
       'LICENSE.txt': inputs['LICENSE.txt'], 'pcx86.js': Buffer.from(bundle),
       'NOTICE.txt': recipe['NOTICE.txt'], 'runtime.css': recipe['runtime.css'], 'runtime.html': recipe['abi3/runtime.html'],
@@ -249,6 +268,7 @@ try {
       schemaVersion: 3, engine: 'pcx86', engineVersion: '2.30', engineBaseline, sourceRepository: 'davidfriscia/pcjs', sourceCommit,
       release, bridgeProtocol: 3, adapterCompatibility: 3, constructionVersions: abi3ConstructionVersions, constructionProfile: digestProfile(),
       nvramCodec, generatedNvram: true, generatedNvramVideo,
+      ...(generatedRawNvram && { generatedRawNvram }),
       buildMode: abi3Preview ? 'integration-preview' : 'production',
       toolchain: abi3Preview ? { ...toolchain, node: process.versions.node, npm: npmVersion,
         platform: `${process.platform}-${process.arch}`, java: javaRuntime } : toolchain,
