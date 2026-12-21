@@ -24,6 +24,17 @@ CHS were matched independently against the prepared test fixtures.
 | IBM 5170 Rev 3 VGA | `131c91fb1729baf83facf0ef9be9a26517480aef619d14137189e3f017b2a710` | AT Type 2, `615/4/17/512` | Setup + raw + DOS |
 | IBM 5170 Rev 3 VGA, mixed RAM/floppies, US101 | `040703e0ba4076b7f68276943f4055d76dacfa6eaf847e8607cf2d4f0b681589` | No HDC or HDD | Setup + raw + DOS |
 | COMPAQ DeskPro 386 Rev F CGA | `aac46734bd298eb25cb310b27d1e669e778f581e16adc4d143149937c30235d7` | COMPAQ Type 5, `940/6/17/512` | Setup + raw + DOS at 40 columns; explicit legacy 80-column seed also produced raw capture and cold DOS |
+| COMPAQ DeskPro 386 Rev F IBM EGA | `a7ffcbf830771c7a06f044ef0077261e46fa7cf9b222b89cb192d21180ca5138` | COMPAQ Type 5, `940/6/17/512` | SETUP saved the current monitor; checksum-valid capture, guest port markers and cold DOS |
+| COMPAQ DeskPro 386 Rev F IBM VGA | `431184496f9c6cd8f4bfb19ccccc98c8ae69e302233c5ab47ba8a961ae5e137c` | COMPAQ Type 5, `940/6/17/512` | SETUP saved the current monitor; checksum-valid capture, guest port markers and cold DOS |
+
+On both non-CGA Rev F routes SETUP 5.05 displayed the current monitor without a
+COMPAQ-board prompt. Accepting the existing settings rebooted without F1, leaving all
+protected bytes unchanged. The only persisted deltas against pre-SETUP CMOS were
+`0x19: 0x00 → 0x05` (inactive extended-drive byte for Type 5) and
+`0x2f: 0x35 → 0x3a` (the BIOS checksum low byte). A new frame replayed each capture
+and ran a probe that wrote the two markers using guest CMOS ports. After another cold
+replay, PC DOS `VER` ran and both markers still matched. No CGA-width interpretation
+or guard exception was applied to EGA/VGA.
 
 IBM Rev 3 CGA/EGA/VGA with 640+384 KiB and Type 2 also passed the same raw guest checks
 (`af848485…82cb6`, `64fa80bd…bd095`, `c7aa3d59…bba`). Those are separate graphs from
@@ -39,8 +50,6 @@ resume prompt, not the subsequent raw restore.
 | IBM 5170 Rev 1 EGA | `0749f3520344bea6090832a7d070692a805f94fe69cd7a9ac0eacec6f5dee9f4` | Raw port writes and cold DOS passed; Setup not exercised |
 | IBM 5170 Rev 2 EGA | `018fc6578820b1af96effe2bb761a35f466e748691b15c056640eabc205d9b08` | No probe marker or known resume prompt within 45 seconds; no cold-replay claim |
 | DeskPro Rev E EGA | `fdd75a3a50ade95bc8a981ca05b79faac14a913f65fbb44fb2df703923302fe3` | Raw port writes and cold DOS passed; Setup not exercised |
-| DeskPro Rev F EGA | `a7ffcbf830771c7a06f044ef0077261e46fa7cf9b222b89cb192d21180ca5138` | Raw port writes and cold DOS passed; Setup not exercised |
-| DeskPro Rev F VGA | `431184496f9c6cd8f4bfb19ccccc98c8ae69e302233c5ab47ba8a961ae5e137c` | Raw port writes and cold DOS passed; Setup not exercised |
 | DeskPro Rev J.4 VGA | `cc8da955817f44f8be24d54a97906f523dfedd152c3c6b8db62b74f5d4f486d1` | Raw port writes and cold DOS passed; Setup not exercised |
 | DeskPro Rev K.2 VGA | `c4d17c738f1940e16ef68a1486b057c3bccdf02d054c8755b9a57ea277fe1a23` | Raw port writes and cold DOS passed; Setup not exercised |
 | DeskPro Rev N.1 VGA | `e2d8ca94bc3cf159ed8631b7a8ff826f2911cac85082e86bdd111a0e7d89cc85` | Initial POST requested F1 before the probe; no raw capture/replay claim |
@@ -74,5 +83,5 @@ pre-AT controls do not receive raw CMOS. No unrelated boot fixes were attempted.
 
 The compiled test-only outcomes are prerequisites, not substitutes for independent
 production-archive reproduction, paired storage tests, historical scope replay and a
-publication decision. The local candidate admits the five exact graphs in the pilot table,
+publication decision. The local candidate admits the seven exact graphs in the pilot table,
 not the exploratory or B5c.1-derived fixture bindings.

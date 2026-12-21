@@ -14,8 +14,11 @@ export const rawNvramBindings = [
         '131c91fb1729baf83facf0ef9be9a26517480aef619d14137189e3f017b2a710',
         '040703e0ba4076b7f68276943f4055d76dacfa6eaf847e8607cf2d4f0b681589',
     ].map(definitionDigest => ({ 'definitionDigest': definitionDigest, 'deviceModel': '5170', 'biosSha256': ibmRev3 })),
-    { 'definitionDigest': 'aac46734bd298eb25cb310b27d1e669e778f581e16adc4d143149937c30235d7',
-        'deviceModel': 'deskpro386', 'biosSha256': compaqRevF },
+    ...[
+        'aac46734bd298eb25cb310b27d1e669e778f581e16adc4d143149937c30235d7',
+        'a7ffcbf830771c7a06f044ef0077261e46fa7cf9b222b89cb192d21180ca5138',
+        '431184496f9c6cd8f4bfb19ccccc98c8ae69e302233c5ab47ba8a961ae5e137c',
+    ].map(definitionDigest => ({ 'definitionDigest': definitionDigest, 'deviceModel': 'deskpro386', 'biosSha256': compaqRevF })),
 ];
 
 const ramAddresses = Array.from({ length: 0x30 }, (_, i) => i + 0x10).filter(address => address !== 0x32);
