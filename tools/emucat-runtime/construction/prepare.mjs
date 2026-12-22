@@ -68,15 +68,16 @@ const opticalCapability = 'optical.atapi.secondary-pio';
 const ogcCapabilities = ['video.m24-ogc', 'video.font.m24-ogc-4k'];
 const isoKeyboards = { ...parameters['keyboard'], '32': [...parameters['keyboard']['32'], 'iso102'] };
 
-export function productionProfile({ legacy = false, iso102 = !legacy, sound = iso102, optical = sound, shortFloppies = optical, ogc = shortFloppies } = {}) {
+export function productionProfile({ legacy = false, iso102 = !legacy, sound = iso102, optical = sound, shortFloppies = optical, ogc } = {}) {
+  const includeOGC = ogc ?? shortFloppies;
   const entries = Object.entries(parameters['hardDisk']['types']);
   const floppy = parameters['floppy'];
   return structuredClone({
     'id': 'pcx86-2.30-construction-abi3', 'version': 1,
     'capabilities': [...(iso102 ? isoCapabilities : capabilities),
-      ...(sound ? [soundCapability] : []), ...(optical ? [opticalCapability] : []), ...(ogc ? ogcCapabilities : [])].sort(),
+      ...(sound ? [soundCapability] : []), ...(optical ? [opticalCapability] : []), ...(includeOGC ? ogcCapabilities : [])].sort(),
     'parameters': { ...parameters,
-      'video': ogc ? { ...parameters['video'], 'models': [...parameters['video']['models'], 'm24-ogc'],
+      'video': includeOGC ? { ...parameters['video'], 'models': [...parameters['video']['models'], 'm24-ogc'],
         'fontLayouts': [...parameters['video']['fontLayouts'], 'm24-ogc-4k'] } : parameters['video'],
       'keyboard': iso102 ? isoKeyboards : parameters['keyboard'],
       'floppy': legacy ? { ...floppy, 'shapes': legacyFloppyShapes } :
@@ -87,7 +88,7 @@ export function productionProfile({ legacy = false, iso102 = !legacy, sound = is
         [table, Object.fromEntries(types.map(type => [type, diskGeometry(table, type)]))])) },
     },
     'budgets': { ...budgets, 'definitionBytes': definitionLimit, 'components': 48, 'declaredFirmwareUses': 16,
-      'effectiveFirmwareUses': 14, 'romBytesPerUse': 512 * 1024, 'fontBytesPerUse': ogc ? [2048, 4096, 8192] : [2048, 8192],
+      'effectiveFirmwareUses': 14, 'romBytesPerUse': 512 * 1024, 'fontBytesPerUse': includeOGC ? [2048, 4096, 8192] : [2048, 8192],
       'screenshotBytes': screenshotBytes, 'physicalFloppySlots': 4, 'physicalHardDiskSlots': 2,
       'nativeReadinessMs': nativeReadinessMs },
     'operations': operations,

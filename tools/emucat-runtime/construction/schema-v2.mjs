@@ -39,7 +39,10 @@ export function generatedDefinitionSchema() {
         id: uses.id, consumer: uses.consumer, role: uses.role, required: uses.required,
         encoding: literal('string', 'raw'), decoded: uses.decoded,
       }) },
-      capabilities,
+      capabilities: {
+        ...capabilities,
+        items: { ...capabilities.items, enum: [...capabilities.items.enum, 'video.m24-ogc', 'video.font.m24-ogc-4k'] },
+      },
       digest,
     }),
   };
