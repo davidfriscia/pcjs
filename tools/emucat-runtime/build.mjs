@@ -75,6 +75,8 @@ const git = (...args) => execFileSync('git',
   { maxBuffer: 32 * 1024 * 1024 });
 const inputBaseline = generic ? engineBaseline : baseline;
 const sourceCommit = releaseBuild || abi3Preview ? git('rev-parse', 'HEAD').toString().trim() : inputBaseline;
+const videoPath = 'machines/pcx86/modules/v2/video.js';
+const videoCommit = abi3GuestTest ? git('rev-parse', 'HEAD').toString().trim() : abi3 ? sourceCommit : inputBaseline;
 if (releaseBuild || abi3Preview) {
   assert.equal(git('status', '--porcelain=v1', '--untracked-files=all').length, 0, 'Packaging requires a clean source commit');
   assert.equal(git('merge-base', inputBaseline, sourceCommit).toString().trim(), inputBaseline, 'Source must descend from the engine baseline');
@@ -118,6 +120,12 @@ try {
   git('archive', '--format=tar', '-o', tar, sourceCommit, '--', ...inputPaths);
   execFileSync(generic && process.platform !== 'win32' ? 'tar' : 'tar.exe', ['-xf', tar, '-C', stage]);
   const inputs = Object.fromEntries(await Promise.all(inputPaths.map(async name => {
+    if (name === videoPath) {
+      // Only ABI 3 advances the native video source. ABI 2 and the v1-only harness retain their pinned device.
+      const data = git('show', `${videoCommit}:${name}`);
+      await writeFile(join(stage, name), data);
+      return [name, data];
+    }
     const data = await readFile(join(stage, name));
     assert(data.equals(git('show', `${inputBaseline}:${name}`)), `Compiler input differs from pinned baseline: ${name}`);
     return [name, data];

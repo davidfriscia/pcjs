@@ -70,7 +70,7 @@ export function packAbi3(manifest, files) {
   assert.equal(manifest.adapterCompatibility, 3);
   assert([[1], abi3ConstructionVersions].some(versions =>
     isDeepStrictEqual(manifest.constructionVersions, versions)), 'Unrecognized construction versions');
-  assert([digestProfile(), digestProfile({ shortFloppies: false }), digestProfile({ sound: false }),
+  assert([digestProfile(), digestProfile({ ogc: false }), digestProfile({ shortFloppies: false }), digestProfile({ sound: false }),
     digestProfile({ iso102: false }), digestProfile({ legacy: true })].some(profile =>
     isDeepStrictEqual(manifest.constructionProfile, profile)), 'Unrecognized construction profile');
   assert.equal(manifest.constructionProfile.sha256, sha256(canonicalProfile(manifest.constructionProfile)));

@@ -26,7 +26,8 @@ test('published schemas follow the live dispatcher and native capabilities', asy
   assert.deepEqual(Object.keys(wire.commands).sort(),
     ['initialize', ...profile.operations, ...Object.keys(profile.conditionalOperations)].sort());
   assert.equal(wire.deadlines.nativeReadiness, profile.budgets.nativeReadinessMs);
-  assert.deepEqual(profile.budgets.fontBytesPerUse, [2048, 8192]);
+  assert.deepEqual(profile.budgets.fontBytesPerUse, [2048, 4096, 8192]);
+  assert.equal(digestProfile({ ogc: false }).sha256, '84b4a14f13772417559701f3ffe4fdd3ec166b3d00d8d6df8eb610b65facb1d6');
   assert.deepEqual(profile.parameters.hardDisk.shapes.COMPAQ[35], [966, 8, 34, 512]);
 });
 
@@ -110,7 +111,7 @@ test('requires exact media shapes on both ABI 3 commands, including single-sided
   assert.deepEqual(parameters.floppy.driveMediaKiB, media);
   assert.deepEqual(profileSchema().properties.parameters.enum,
     [productionProfile({ legacy: true }).parameters, productionProfile({ iso102: false }).parameters,
-      productionProfile({ shortFloppies: false }).parameters, parameters]);
+      productionProfile({ shortFloppies: false }).parameters, productionProfile({ ogc: false }).parameters, parameters]);
   for (const [drive, supported] of Object.entries(media)) {
     const request = drive === '180' ? generatedRequestFor(requestFor(fixture('ibm-pc-5150'))) :
       requestFor(fixture('deskpro-386'));

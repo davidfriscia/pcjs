@@ -183,10 +183,11 @@ export function diskGeometry(table, type) {
 export const same = (a, b) => a.length === b.length && a.every((n, i) => n === b[i]);
 const dip = text => [...text].reduce((bits, setting, index) => bits | ((setting === '0' ? 1 : 0) << index), 0);
 const ordered = values => values.every((value, index) => index === 0 || value > values[index - 1]);
-const fontAssets = { 'ibm-cga-mda-8k': 8192, 'cga-2k': 2048 };
+const fontAssets = { 'ibm-cga-mda-8k': 8192, 'cga-2k': 2048, 'm24-ogc-4k': 4096 };
 const videoRules = {
   'mda': { vram: [4096], apertures: [[0xb0000, 0xb1000]] },
   'cga': { vram: [16384], apertures: [[0xb8000, 0xbc000]] },
+  'm24-ogc': { vram: [32768], apertures: [[0xb8000, 0xc0000]] },
   'vdu': { vram: [4096, 16384], apertures: [[0xb0000, 0xb1000], [0xb8000, 0xbc000]] },
   'ega': { vram: [65536, 131072, 262144], apertures: [[0xa0000, 0xc0000]], fonts: [[0x3160, 0x800], [0x2230, 0xe00]] },
   'vga': { vram: [262144], apertures: [[0xa0000, 0xc0000]], fonts: [[0x378d, 0x800], [0x3f8d, 0xe00], [0x4eba, 0x1000]] },
@@ -308,11 +309,24 @@ function semantics(d) {
   if (video.length === 2 && !['cga,mda', 'ega,mda', 'mda,vga'].includes(video.map(p => p['model']).sort().join(',')))
     fail('video_topology', 'Dual-video declarations must use a reviewed pair.');
   for (const p of video) {
-    const model = p['model'], font = p['font'], rule = videoRules[model];
-    if (!rule.vram.includes(p['memoryBytes']) || (p['switches'] && model !== 'ega') ||
+    const adapter = p['model'], font = p['font'], rule = videoRules[adapter];
+    if (adapter === 'm24-ogc') {
+      const bios = rom.find(r => r['role'] === 'bios');
+      if (model !== 'att6300' || board['monitor'] !== 'color' || ram.length !== 1 ||
+          ram[0]['length'] !== 0xa0000 || ram[0]['allocation'] !== 'fixed' || hdc || atapi || soundblaster ||
+          p['screenWidth'] !== 640 || p['screenHeight'] !== 400 || fdc['slots'].length !== 2 ||
+          bios['address'] !== 0xfc000 || bios['aliases'].length !== 0)
+        fail('video_topology', 'M24 OGC requires the reviewed color att6300 configuration.', p);
+      if (font['kind'] !== 'asset' || font['layout'] !== 'm24-ogc-4k' ||
+          uses.get(font['firmware'])?.['decoded']?.['sha256'] !== '2e0388c9e5c53432679a4a87fbe7705f55585420a55d2004ad2c1ea78119fda8' ||
+          uses.get(bios['firmware'])?.['decoded']?.['sha256'] !== '708e321b6638ae26918d85ea2156af56b3aa098db41b723a5e2eb4b5d856982b')
+        fail('video_rom_route', 'M24 OGC requires the exact BIOS 1.43 and GO380 character ROM.', p);
+    }
+    if (!rule.vram.includes(p['memoryBytes']) || (p['switches'] && adapter !== 'ega') ||
         (p['irq'] !== undefined && !rule.fonts)) fail('video_options', 'Video memory, switches, or IRQ are incompatible.', p);
     if (font['kind'] === 'asset') {
-      if (rule.fonts || (font['layout'] === 'cga-2k' && model !== 'cga'))
+      if (rule.fonts || (font['layout'] === 'cga-2k' && adapter !== 'cga') ||
+          (font['layout'] === 'm24-ogc-4k' && adapter !== 'm24-ogc'))
         fail('video_rom_route', 'Character ROM layout is incompatible with this adapter.', p);
       bind(p, font['firmware'], 'video-font', fontAssets[font['layout']]);
     } else {

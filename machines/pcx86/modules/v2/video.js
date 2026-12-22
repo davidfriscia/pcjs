@@ -1047,6 +1047,7 @@ export class Card extends Controller {
             this.regCRTIndx = data[4] & 0xff;
             this.regCRTPrev = (data[4] >> 8) & 0xff;
             this.regCRTData = data[5];
+            if (nCard === Videox86.CARD.M24_OGC) this.regOGC = data[9] || 0;
             this.nCRTCRegs  = Card.CRTC.TOTAL_REGS;
             this.asCRTCRegs = DEBUGGER? Card.CRTC.REGS : [];
             this.offStart   = this.regCRTData[Card.CRTC.STARTLO] | (this.regCRTData[Card.CRTC.STARTHI] << 8);
@@ -1328,6 +1329,7 @@ export class Card extends Controller {
             data[6] = (this.nCard < Videox86.CARD.EGA? State.compressEvenOdd(this.adwMemory) : this.saveEGA());
             data[7] = this.nCyclesVertRetrace;
             data[8] = this.adwMemory.length;
+            if (this.nCard === Videox86.CARD.M24_OGC) data[9] = this.regOGC;
         }
         return data;
     }
@@ -2409,6 +2411,7 @@ export default class Videox86 extends Component {
     static CARD = {
         MDA:    1,              // uses 9x14 monochrome font
         CGA:    2,              // uses 8x8 color font
+        M24_OGC: 3,             // uses a separate 8x16 character ROM and 32 KiB of linear CPU-visible VRAM
         EGA:    4,              // uses 8x14 color font (by default)
         VGA:    8               // uses 9x16 color font (by default)
     };
@@ -2453,6 +2456,7 @@ export default class Videox86 extends Component {
         VGA_320X200P:       0x14,   // mapped at A000:0000, color, 8bpp, planar
         VGA_320X240P:       0x15,   // mapped at A000:0000, color, 8bpp, planar ("Mode X")
         VGA_320X400P:       0x16,   // mapped at A000:0000, color, 8bpp, planar
+        M24_640X400:        0x40,   // mapped at B800:0000, four raster banks, 1bpp
         /**
          * Here's where we might assign additional identifiers to certain unique combinations, like the
          * fTextGraphicsHybrid 320x400 mode that Windows 95 uses (ie, when the buffer is mapped to B800:0000
@@ -2472,6 +2476,7 @@ export default class Videox86 extends Component {
     static MODEL = {
         "mda": [Videox86.CARD.MDA, Videox86.MODE.MDA_80X25],
         "cga": [Videox86.CARD.CGA, Videox86.MODE.CGA_80X25],
+        "m24-ogc": [Videox86.CARD.M24_OGC, Videox86.MODE.CGA_80X25],
         "ega": [Videox86.CARD.EGA, Videox86.MODE.CGA_80X25],
         "vga": [Videox86.CARD.VGA, Videox86.MODE.CGA_80X25]
     };
@@ -2484,6 +2489,13 @@ export default class Videox86 extends Component {
      * the display is blanked but vertical retrace has not yet started (see nCyclesVertPorch).
      */
     static VERT_PORCH_LINES = 10;
+
+    static OGC = {
+        NATIVE_GRAPHICS: 0x01,
+        DISPLAY_PAGE: 0x08,
+        COLOR_NO_EXPANSION: 0xe0,
+        DOT_CLOCK: 28636360
+    };
 
     static monitorSpecs = {
         /**
@@ -2599,7 +2611,8 @@ export default class Videox86 extends Component {
         [Videox86.MODE.VGA_320X200]:         [320, 200,  4,   1],                           // 0x13
         [Videox86.MODE.VGA_320X200P]:        [320, 200,  4,   4],                           // 0x14
         [Videox86.MODE.VGA_320X240P]:        [320, 240,  4,   4],                           // 0x15
-        [Videox86.MODE.VGA_320X400P]:        [320, 400,  4,   4]                            // 0x16
+        [Videox86.MODE.VGA_320X400P]:        [320, 400,  4,   4],                           // 0x16
+        [Videox86.MODE.M24_640X400]:         [640, 400, 16,   8]                            // 0x40
     };
 
     /**
@@ -2799,6 +2812,7 @@ export default class Videox86 extends Component {
     static cardSpecs = {
         [Videox86.CARD.MDA]: ["MDA", Card.MDA.CRTC.INDX.PORT, 0xB0000, 0x01000, 0x01000, ChipSet.MONITOR.MONO],
         [Videox86.CARD.CGA]: ["CGA", Card.CGA.CRTC.INDX.PORT, 0xB8000, 0x04000, 0x04000, ChipSet.MONITOR.COLOR],
+        [Videox86.CARD.M24_OGC]: ["M24 OGC", Card.CGA.CRTC.INDX.PORT, 0xB8000, 0x08000, 0x08000, ChipSet.MONITOR.COLOR],
         [Videox86.CARD.EGA]: ["EGA", Card.CGA.CRTC.INDX.PORT, 0xB8000, 0x04000, 0x10000, ChipSet.MONITOR.EGACOLOR],
         [Videox86.CARD.VGA]: ["VGA", Card.CGA.CRTC.INDX.PORT, 0xB8000, 0x04000, 0x40000, ChipSet.MONITOR.VGACOLOR]
     };
@@ -2952,7 +2966,7 @@ export default class Videox86 extends Component {
          * which meant that if the font was only 8 pixels wide (instead of 16), then 40-column mode would
          * simply display normal size characters with large black borders on either of the screen.
          */
-        this.fDoubleFont = true;
+        this.fDoubleFont = this.nCard !== Videox86.CARD.M24_OGC;
 
         this.canvasScreen = canvas;
         this.contextScreen = context;
@@ -3191,7 +3205,7 @@ export default class Videox86 extends Component {
         /**
          * The only time we do NOT want to trap MDA ports is when the model has been explicitly set to CGA.
          */
-        if (nCard !== Videox86.CARD.CGA) {
+        if (nCard !== Videox86.CARD.CGA && nCard !== Videox86.CARD.M24_OGC) {
             bus.addPortInputTable(this, Videox86.aMDAPortInput);
             bus.addPortOutputTable(this, Videox86.aMDAPortOutput);
         }
@@ -3199,7 +3213,11 @@ export default class Videox86 extends Component {
         /**
          * Similarly, the only time we do NOT want to trap CGA ports is when the model is explicitly set to MDA.
          */
-        if (nCard !== Videox86.CARD.MDA) {
+        if (nCard === Videox86.CARD.M24_OGC) {
+            bus.addPortInputTable(this, Videox86.aOGCPortInput);
+            bus.addPortOutputTable(this, Videox86.aOGCPortOutput);
+        }
+        else if (nCard !== Videox86.CARD.MDA) {
             bus.addPortInputTable(this, Videox86.aCGAPortInput);
             bus.addPortOutputTable(this, Videox86.aCGAPortOutput);
         }
@@ -3966,6 +3984,10 @@ export default class Videox86 extends Component {
      */
     powerUp(data, fRepower)
     {
+        if (this.nCard === Videox86.CARD.M24_OGC && this.abFontData?.length !== 4096) {
+            Component.error("M24 OGC requires its 4096-byte character ROM.");
+            return false;
+        }
         if (!fRepower) {
             if (!data || !this.restore) {
                 this.reset();
@@ -4152,7 +4174,8 @@ export default class Videox86 extends Component {
 
         this.cardActive = null;
         this.cardMono = this.cardMDA = new Card(this, Videox86.CARD.MDA);
-        this.cardColor = this.cardCGA = new Card(this, Videox86.CARD.CGA);
+        this.cardColor = this.cardCGA = new Card(this,
+            this.nCard === Videox86.CARD.M24_OGC? this.nCard : Videox86.CARD.CGA);
 
         if (this.nCard < Videox86.CARD.EGA) {
             this.cardEGA = new Card();      // define a dummy (uninitialized) EGA card for now
@@ -4262,12 +4285,14 @@ export default class Videox86 extends Component {
 
         this.cardActive = null;
         this.cardMono = this.cardMDA = new Card(this, Videox86.CARD.MDA, data[0]);
-        this.cardColor = this.cardCGA = new Card(this, Videox86.CARD.CGA, data[1]);
+        this.cardColor = this.cardCGA = new Card(this,
+            this.nCard === Videox86.CARD.M24_OGC? this.nCard : Videox86.CARD.CGA, data[1]);
 
         /**
          * If no EGA was originally initialized, then cardEGA will remain uninitialized.
          */
-        this.cardEGA = new Card(this, this.nCard, data[3], this.cbMemory);
+        this.cardEGA = this.nCard === Videox86.CARD.M24_OGC?
+            new Card() : new Card(this, this.nCard, data[3], this.cbMemory);
         if (this.cardEGA.fActive) this.enableEGA();
 
         /**
@@ -4327,7 +4352,14 @@ export default class Videox86 extends Component {
              * Translate the character data into separate "fonts", each of which will be a separate canvas object, with all
              * 256 characters arranged in a 16x16 grid.
              */
-            if (ab.length == 8192) {
+            if (this.nCard === Videox86.CARD.M24_OGC) {
+                if (ab.length !== 4096) {
+                    Component.error("M24 OGC requires a 4096-byte character ROM: " + sURL);
+                    return;
+                }
+                this.setFontData(ab, [0]);
+            }
+            else if (ab.length == 8192) {
                 /**
                  * The assumption here is that we're dealing with the original (IBM) MDA/CGA font data, which apparently
                  * was identical on both MDA and CGA cards (even though the former had no use for the latter, and vice versa).
@@ -4799,6 +4831,12 @@ export default class Videox86 extends Component {
                     if (this.createFont(this.nCardFont, this.cxFontChar || 8, 8, this.aFontOffsets[0], 0x0000, abFontData, false, aRGBColors, aColorMap)) {
                         fChanges = true;
                     }
+                }
+                break;
+
+            case Videox86.CARD.M24_OGC:
+                if (abFontData?.length === 4096) {
+                    fChanges = this.createFont(this.nCardFont, 8, 16, 0, 0, abFontData, false, aRGBColors, aColorMap);
                 }
                 break;
 
@@ -5382,7 +5420,9 @@ export default class Videox86 extends Component {
          * One way of disabling the cursor is to set bit 5 (Card.CRTC.CURSCAN_BLINKOFF) of the CRTC.CURSCAN flags;
          * another way is setting bCursorStart > bCursorEnd, which implies that bCursorSize <= 0.
          */
-        if ((bCursorFlags & Card.CRTC.CURSCAN_BLINKOFF) || bCursorSize <= 0) {
+        let fDisabled = this.nCard === Videox86.CARD.M24_OGC?
+            (bCursorFlags & 0x60) === Card.CRTC.CURSCAN_BLINKOFF : !!(bCursorFlags & Card.CRTC.CURSCAN_BLINKOFF);
+        if (fDisabled || bCursorSize <= 0) {
             this.removeCursor();
             return false;
         }
@@ -5392,6 +5432,7 @@ export default class Videox86 extends Component {
          */
         let offCursor = card.regCRTData[Card.CRTC.CURSORLO] | ((card.regCRTData[Card.CRTC.CURSORHI] & card.addrMaskHigh) << 8);
         offCursor -= (card.regCRTData[Card.CRTC.STARTLO] | ((card.regCRTData[Card.CRTC.STARTHI] & card.addrMaskHigh) << 8));
+        if (this.nCard === Videox86.CARD.M24_OGC) offCursor &= 0x1fff;
 
         let iCellCursor = Math.trunc(offCursor / this.nColsLogical) * (this.nColsBuffer) + (offCursor % this.nColsLogical);
 
@@ -5973,6 +6014,21 @@ export default class Videox86 extends Component {
                     }
                 }
             }
+            else if (card.nCard === Videox86.CARD.M24_OGC) {
+                if (!(card.regMode & Card.CGA.MODE.GRAPHIC_SEL)) {
+                    nMode = (card.regMode & Card.CGA.MODE._80X25)? Videox86.MODE.CGA_80X25 : Videox86.MODE.CGA_40X25;
+                    if (card.regMode & Card.CGA.MODE.BW_SEL) nMode--;
+                }
+                else if (card.regOGC & Videox86.OGC.NATIVE_GRAPHICS) {
+                    nMode = Videox86.MODE.M24_640X400;
+                }
+                else if (card.regMode & Card.CGA.MODE.HIRES_BW) {
+                    nMode = Videox86.MODE.CGA_640X200;
+                }
+                else {
+                    nMode = (card.regMode & Card.CGA.MODE.BW_SEL)? Videox86.MODE.CGA_320X200_BW : Videox86.MODE.CGA_320X200;
+                }
+            }
             else if (card.regMode & Card.CGA.MODE.VIDEO_ENABLE) {
                 /**
                  * NOTE: For the CGA, we precondition any mode change on CGA.MODE.VIDEO_ENABLE being set, otherwise
@@ -6429,6 +6485,7 @@ export default class Videox86 extends Component {
         if (card.offStart !== offStart) {
             card.offStart = offStart;
             this.invalidateCellCache(false);
+            if (card.nCard === Videox86.CARD.M24_OGC) this.checkCursor();
         }
         let rowStart = (card == this.cardEGA? (card.regCRTData[Card.CRTC.EGA.PRESCAN] & Card.CRTC.EGA.MAXSCAN.SLMASK) : 0);
         if (card.rowStart !== rowStart) {
@@ -6514,6 +6571,16 @@ export default class Videox86 extends Component {
             if (card.regATCIndx & Card.ATC.INDX_PAL_ENABLE) fEnabled = true;
         }
 
+        const fOGC = card.nCard === Videox86.CARD.M24_OGC;
+        if (!fEnabled && fOGC) {
+            this.blankScreen();
+            if (this.contextBuffer) {
+                this.contextBuffer.fillStyle = "black";
+                this.contextBuffer.fillRect(0, 0, this.cxBuffer, this.cyBuffer);
+            }
+            this.iCellCacheValid = 0;
+            return false;
+        }
         if (!fEnabled && !fForce) return false;
 
         if (fForce) {
@@ -6549,7 +6616,19 @@ export default class Videox86 extends Component {
          * rate will also depend on other factors as well, such as the monitorSpecs for the video hardware being simulated.
          */
         let fBlinkUpdate = false;
-        if (!fForce && !(++this.cUpdates % 10) && this.cBlinks >= 0) {
+        if (fOGC) {
+            this.cUpdates++;
+            if (!this.nCardFont) {
+                return this.updateScreenGraphicsOGC(fForce);
+            }
+            if (this.cBlinks >= 0) {
+                const frame = this.getOGCFrame(card);
+                const phase = ((frame >> 3) & 3) | ((frame >> 2) & 4);
+                fBlinkUpdate = this.cBlinks !== phase;
+                this.cBlinks = phase;
+            }
+        }
+        else if (!fForce && !(++this.cUpdates % 10) && this.cBlinks >= 0) {
             this.cBlinks++;
             fBlinkUpdate = true;
         }
@@ -6566,6 +6645,12 @@ export default class Videox86 extends Component {
         let addrBuffer = this.addrBuffer;
         let addrScreen = addrBuffer;
         let addrScreenLimit = addrScreen + this.sizeBuffer;
+        let addrScreenPage = addrBuffer;
+        if (fOGC) {
+            addrScreenPage += (card.regOGC & Videox86.OGC.DISPLAY_PAGE)? 0x4000 : 0;
+            addrScreen = addrScreenPage;
+            addrScreenLimit = addrScreen + 0x4000;
+        }
 
         /**
          * HACK: To deal with the fTextGraphicsHybrid 320x400 mode that Windows 95 uses (ie, when the buffer
@@ -6577,7 +6662,7 @@ export default class Videox86 extends Component {
          * which will draw from our video buffer (adwMemory) directly; these addresses are only used for bounds
          * checking.
          */
-        if (this.nMode >= Videox86.MODE.VGA_320X200) {
+        if (!fOGC && this.nMode >= Videox86.MODE.VGA_320X200) {
             addrBuffer = addrScreen = 0xA0000;
             addrScreenLimit = addrScreen + 0x10000;
         }
@@ -6589,7 +6674,7 @@ export default class Videox86 extends Component {
             /**
              * Any screen (aka "page") offset must be doubled for text modes, due to the attribute bytes.
              */
-            addrScreen += card.offStart << (this.nCardFont? 1 : 0);
+            addrScreen += (fOGC? card.offStart & 0x1fff : card.offStart) << (this.nCardFont? 1 : 0);
         } else {
             /**
              * For the EGA/VGA, we must make offset-doubling dependent on attribute (odd) byte addressibility.
@@ -6647,7 +6732,7 @@ export default class Videox86 extends Component {
                 addrScreenWrap = addrBuffer + (addrScreen - addrScreenLimit);
                 cbScreen = 0;
             } else {
-                addrScreenWrap = addrBuffer;
+                addrScreenWrap = addrScreenPage;
                 cbScreen = addrScreenLimit - addrScreen;
                 cbScreenWrap -= cbScreen;
             }
@@ -6853,7 +6938,12 @@ export default class Videox86 extends Component {
                 data &= dataMask;
             }
             if (iCell == this.iCellCursor) {
-                data |= ((this.cBlinks & 0x1)? (Videox86.ATTRS.DRAW_CURSOR << 8) : 0);
+                let fDrawCursor = !!(this.cBlinks & 1);
+                if (card.nCard === Videox86.CARD.M24_OGC) {
+                    const cursorMode = card.regCRTData[Card.CRTC.CURSCAN] & 0x60;
+                    fDrawCursor = cursorMode === 0 || !!(this.cBlinks & (cursorMode === 0x60? 4 : 1));
+                }
+                if (fDrawCursor) data |= Videox86.ATTRS.DRAW_CURSOR << 8;
             }
 
             this.assert(iCell < this.aCellCache.length);
@@ -6991,6 +7081,55 @@ export default class Videox86 extends Component {
             this.contextScreen.drawImage(this.canvasBuffer, 0, 0, this.nCols, this.nRows, 0, 0, this.cxScreen, this.cyScreen);
         }
         return cCells;
+    }
+
+    /**
+     * The CRTC supplies word addresses; the raster counters select a separate 8 KiB bank.
+     * Native graphics uses both physical lines of each CRTC line; compatible graphics uses one.
+     *
+     * @this {Videox86}
+     * @param {boolean} fForce
+     * @returns {boolean}
+     */
+    updateScreenGraphicsOGC(fForce)
+    {
+        const card = this.cardActive;
+        if (!fForce && this.iCellCacheValid === 2 && this.bus.cleanMemory(this.addrBuffer, this.sizeBuffer)) return false;
+
+        const native = this.nMode === Videox86.MODE.M24_640X400;
+        const page = !native && (card.regOGC & Videox86.OGC.DISPLAY_PAGE)? 0x4000 : 0;
+        const bits = this.nPointsPerCell === 16? 1 : 2;
+        const colors = this.getCardColors(bits);
+        if (bits === 1) colors[1] = Videox86.aCGAColors[native? 15 : card.regColor & 15];
+        const rowWords = card.regCRTData[Card.CRTC.HDISP] || 0;
+        const scanlinesPerRow = ((card.regCRTData[Card.CRTC.MAXSCAN] || 0) + 1) * (native? 2 : 1);
+        const visibleLines = (card.regCRTData[Card.CRTC.VDISP] || 0) * scanlinesPerRow;
+        const cellsPerLine = this.nCols / this.nPointsPerCell;
+        let iCell = 0, changed = false;
+        for (let y = 0; y < this.nRows; y++) {
+            const raster = y % scanlinesPerRow;
+            const bank = page + ((raster & (native? 3 : 1)) << 13);
+            const row = card.offStart + Math.floor(y / scanlinesPerRow) * rowWords;
+            for (let col = 0; col < cellsPerLine; col++, iCell++) {
+                const data = y < visibleLines && col < rowWords?
+                    this.bus.getShortDirect(this.addrBuffer + bank + (((row + col) << 1) & 0x1fff)) : 0;
+                if (this.iCellCacheValid && this.aCellCache[iCell] === data) continue;
+                this.aCellCache[iCell] = data;
+                changed = true;
+                const word = ((data & 0xff) << 8) | (data >> 8);
+                let x = col * this.nPointsPerCell;
+                for (let shift = 16 - bits; shift >= 0; shift -= bits) {
+                    this.setPixel(this.imageBuffer, x++, y, colors[(word >> shift) & ((1 << bits) - 1)]);
+                }
+            }
+        }
+        this.bus.cleanMemory(this.addrBuffer, this.sizeBuffer, true);
+        this.iCellCacheValid = 2;
+        if (changed) {
+            this.contextBuffer.putImageData(this.imageBuffer, 0, 0);
+            this.contextScreen.drawImage(this.canvasBuffer, 0, 0, this.cxScreen, this.cyScreen);
+        }
+        return changed;
     }
 
     /**
@@ -7269,6 +7408,56 @@ export default class Videox86 extends Component {
             }
         }
         return b;
+    }
+
+    /**
+     * The OGC emits two physical raster lines per CRTC scan counter increment.
+     * Polling uses the programmed totals and the emulated CPU clock, not the canvas update timer.
+     *
+     * @this {Videox86}
+     * @param {Card} card
+     * @returns {number}
+     */
+    getOGCClock(card)
+    {
+        const clocksPerCharacter = (card.regMode & Card.CGA.MODE._80X25)? 8 : 16;
+        return Math.floor(this.cpu.getCycles() * (Videox86.OGC.DOT_CLOCK / clocksPerCharacter) /
+            this.cpu.getBaseCyclesPerSecond());
+    }
+
+    /**
+     * @this {Videox86}
+     * @param {Card} card
+     * @returns {number}
+     */
+    getOGCFrame(card)
+    {
+        const r = card.regCRTData;
+        const hTotal = (r[Card.CRTC.HTOTAL] || 0) + 1;
+        const rowHeight = ((r[Card.CRTC.MAXSCAN] || 0) + 1) * 2;
+        const total = ((r[Card.CRTC.VTOTAL] || 0) + 1) * rowHeight + (r[Card.CRTC.VTOTADJ] || 0) * 2;
+        return Math.floor(this.getOGCClock(card) / (hTotal * total));
+    }
+
+    /**
+     * @this {Videox86}
+     * @param {Card} card
+     * @returns {number}
+     */
+    getOGCStatus(card)
+    {
+        const r = card.regCRTData;
+        const hTotal = (r[Card.CRTC.HTOTAL] || 0) + 1;
+        const rowHeight = ((r[Card.CRTC.MAXSCAN] || 0) + 1) * 2;
+        const total = ((r[Card.CRTC.VTOTAL] || 0) + 1) * rowHeight + (r[Card.CRTC.VTOTADJ] || 0) * 2;
+        const clock = this.getOGCClock(card);
+        const line = Math.floor(clock / hTotal) % total;
+        const sync = (r[Card.CRTC.VSPOS] || 0) * rowHeight;
+        const vsync = (line - sync + total) % total < 16 * 2;
+        const blank = vsync || line >= (r[Card.CRTC.VDISP] || 0) * rowHeight ||
+            clock % hTotal >= (r[Card.CRTC.HDISP] || 0);
+        return Videox86.OGC.COLOR_NO_EXPANSION | (vsync? Card.CGA.STATUS.VRETRACE : 0) |
+            (blank? Card.CGA.STATUS.RETRACE : 0);
     }
 
     /**
@@ -8203,6 +8392,23 @@ export default class Videox86 extends Component {
     }
 
     /**
+     * @this {Videox86}
+     * @param {number} port
+     * @param {number} bOut
+     * @param {number} [addrFrom]
+     */
+    outOGCControl(port, bOut, addrFrom)
+    {
+        const card = this.cardColor;
+        this.printIO(port, bOut, addrFrom, "OGC.CONTROL");
+        const control = bOut & (Videox86.OGC.NATIVE_GRAPHICS | Videox86.OGC.DISPLAY_PAGE);
+        if (card.regOGC === control) return;
+        card.regOGC = control;
+        this.invalidateCellCache();
+        this.checkMode();
+    }
+
+    /**
      * inCRTCIndx(card, port, addrFrom)
      *
      * @this {Videox86}
@@ -8271,7 +8477,10 @@ export default class Videox86 extends Component {
          * Note that returning an undefined value now signals the Bus component to return whatever default value
          * it prefers (normally 0xff).
          */
-        if ((card.fActive || card.video.model == "vdu") && card.regCRTIndx < card.nCRTCRegs) {
+        if (card.nCard === Videox86.CARD.M24_OGC && addrFrom !== undefined && card.regCRTIndx < Card.CRTC.CURSORHI) {
+            b = 0;
+        }
+        else if ((card.fActive || card.video.model == "vdu") && card.regCRTIndx < card.nCRTCRegs) {
             b = card.regCRTData[card.regCRTIndx];
         }
         if (!addrFrom || this.messageEnabled()) {
@@ -8292,6 +8501,11 @@ export default class Videox86 extends Component {
     outCRTCData(card, port, bOut, addrFrom)
     {
         if (card.regCRTIndx < card.nCRTCRegs) {
+            const fOGC = card.nCard === Videox86.CARD.M24_OGC;
+            if (fOGC) {
+                if (card.regCRTIndx >= Card.CRTC.PENHI) return;
+                bOut &= Card.CRTCMASKS[card.regCRTIndx];
+            }
 
             /**
              * To simulate how the 6845 effectively ignores changes to CURSCAN or CURSCANB whenever one is written
@@ -8299,7 +8513,7 @@ export default class Videox86 extends Component {
              *
              * Since CURSCAN == 0xA and CURSCANB == 0xB, we can get the complementary register by XOR'ing the index with 0x1.
              */
-            if (card.regCRTIndx == Card.CRTC.CURSCAN || card.regCRTIndx == Card.CRTC.CURSCANB) {
+            if (!fOGC && (card.regCRTIndx == Card.CRTC.CURSCAN || card.regCRTIndx == Card.CRTC.CURSCANB)) {
                 let bCur = bOut & Card.CRTCMASKS[Card.CRTC.MAXSCAN];
                 let bMax = card.regCRTData[Card.CRTC.MAXSCAN] & Card.CRTCMASKS[Card.CRTC.MAXSCAN];
                 if (bCur > bMax) {
@@ -8359,6 +8573,7 @@ export default class Videox86 extends Component {
              * CGA graphics mode 0x06 to an EGA graphics mode).
              */
             if (fModified) {
+                if (fOGC && card.regCRTIndx <= Card.CRTC.MAXSCAN) this.invalidateCellCache();
                 if (card.regCRTIndx == Card.CRTC.MAXSCAN && card.regCRTPrev != Card.CRTC.MAXSCAN - 1 || card.regCRTIndx == Card.CRTC.EGA.VDEND && bOut == 0xDF) {
                     this.checkMode(true);
                 }
@@ -8419,6 +8634,7 @@ export default class Videox86 extends Component {
      */
     inCardStatus(card, addrFrom)
     {
+        if (card.nCard === Videox86.CARD.M24_OGC) return this.getOGCStatus(card);
         let b = this.getRetraceBits(card);
 
         if (card === this.cardEGA) {
@@ -8779,6 +8995,25 @@ export default class Videox86 extends Component {
         0x3D5: Videox86.prototype.outCGAData,
         0x3D8: Videox86.prototype.outCGAMode,
         0x3D9: Videox86.prototype.outCGAColor
+    };
+
+    static aOGCPortInput = {
+        0x3D1: Videox86.prototype.inCGAData,
+        0x3D3: Videox86.prototype.inCGAData,
+        0x3D5: Videox86.prototype.inCGAData,
+        0x3D7: Videox86.prototype.inCGAData,
+        0x3DA: Videox86.prototype.inCGAStatus
+    };
+
+    static aOGCPortOutput = {
+        ...Videox86.aCGAPortOutput,
+        0x3D0: Videox86.prototype.outCGAIndx,
+        0x3D1: Videox86.prototype.outCGAData,
+        0x3D2: Videox86.prototype.outCGAIndx,
+        0x3D3: Videox86.prototype.outCGAData,
+        0x3D6: Videox86.prototype.outCGAIndx,
+        0x3D7: Videox86.prototype.outCGAData,
+        0x3DE: Videox86.prototype.outOGCControl
     };
 
     static aEGAPortInput = {

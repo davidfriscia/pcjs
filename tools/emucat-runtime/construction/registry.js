@@ -307,10 +307,16 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
                 (part['memoryBytes'] === 4096 ? 'mda' : 'cga') : part['model'];
             const card = Videox86.MODEL[model][0];
             const native = card >= Videox86.CARD.EGA ? device.cardEGA : device.cardActive;
+            const blocks = cmp.bus.getMemoryBlocks(device.addrBuffer, device.sizeBuffer);
             if (device.nCard !== card || native.cbMemory !== part['memoryBytes'] ||
-                !device.sizeBuffer || cmp.bus.getMemoryBlocks(device.addrBuffer, device.sizeBuffer)
-                    .some(block => block.type !== Memoryx86.TYPE.VIDEO))
+                !device.sizeBuffer || blocks.some(block => block.type !== Memoryx86.TYPE.VIDEO))
                 throw failure('bus-initialization', 'Effective native video card, VRAM or aperture differs from the definition.', part);
+            if (card === Videox86.CARD.M24_OGC &&
+                (native.nCard !== card || device.addrBuffer !== 0xb8000 || device.sizeBuffer !== 0x8000 ||
+                    new Set(blocks).size !== 8 || device.abFontData?.length !== 4096 ||
+                    device.nMonitorType !== ChipSet.MONITOR.COLOR || device.canvasScreen.width !== 640 ||
+                    device.canvasScreen.height !== 400 || device.canvasBuffer.width !== 640 || device.canvasBuffer.height !== 400))
+                throw failure('bus-initialization', 'Native M24 OGC video did not initialize with the reviewed aperture, ROM and display.', part);
         }
     }
     function verifyPowerAndWiring(beforeStart) {
@@ -335,12 +341,11 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
             return nativeStatus();
         case 'start':
             try {
-                operate('start', nvram ? () => {
-                    if (rawNvram) {
-                        verifyPowerAndWiring(true);
-                        verifyRawDevices(true);
-                    }
-                    nvram['restore'](fdc.chipset);
+                const ogc = video.nCard === Videox86.CARD.M24_OGC;
+                operate('start', nvram || ogc ? () => {
+                    if (rawNvram || ogc) verifyPowerAndWiring(true);
+                    if (rawNvram) verifyRawDevices(true);
+                    nvram?.['restore'](fdc.chipset);
                 } : undefined);
                 updateOpticalSlot();
                 if (!rawNvram) verifyPowerAndWiring(false);
@@ -604,7 +609,7 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
             if (part['type'] === 'video' && part['font']['kind'] === 'asset') {
                 const font = part['font'];
                 device.setFontData(Array.from(new Uint8Array(plan.buffers.get(font['firmware']))),
-                    font['layout'] === 'cga-2k' ? [0] : [0x1800, 0]);
+                    font['layout'] === 'ibm-cga-mda-8k' ? [0x1800, 0] : [0]);
                 device.setReady();
             }
         }

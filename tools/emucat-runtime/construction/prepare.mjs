@@ -65,16 +65,19 @@ const nativeReadinessMs = 10_000;
 const isoCapabilities = [...capabilities, 'keyboard.iso102'].sort();
 const soundCapability = 'audio.soundblaster.sb2';
 const opticalCapability = 'optical.atapi.secondary-pio';
+const ogcCapabilities = ['video.m24-ogc', 'video.font.m24-ogc-4k'];
 const isoKeyboards = { ...parameters['keyboard'], '32': [...parameters['keyboard']['32'], 'iso102'] };
 
-export function productionProfile({ legacy = false, iso102 = !legacy, sound = iso102, optical = sound, shortFloppies = optical } = {}) {
+export function productionProfile({ legacy = false, iso102 = !legacy, sound = iso102, optical = sound, shortFloppies = optical, ogc = shortFloppies } = {}) {
   const entries = Object.entries(parameters['hardDisk']['types']);
   const floppy = parameters['floppy'];
   return structuredClone({
     'id': 'pcx86-2.30-construction-abi3', 'version': 1,
     'capabilities': [...(iso102 ? isoCapabilities : capabilities),
-      ...(sound ? [soundCapability] : []), ...(optical ? [opticalCapability] : [])].sort(),
+      ...(sound ? [soundCapability] : []), ...(optical ? [opticalCapability] : []), ...(ogc ? ogcCapabilities : [])].sort(),
     'parameters': { ...parameters,
+      'video': ogc ? { ...parameters['video'], 'models': [...parameters['video']['models'], 'm24-ogc'],
+        'fontLayouts': [...parameters['video']['fontLayouts'], 'm24-ogc-4k'] } : parameters['video'],
       'keyboard': iso102 ? isoKeyboards : parameters['keyboard'],
       'floppy': legacy ? { ...floppy, 'shapes': legacyFloppyShapes } :
         { ...floppy, 'mediaKiB': Object.keys(shortFloppies ? floppyShapes : priorFloppyShapes).map(Number),
@@ -84,7 +87,7 @@ export function productionProfile({ legacy = false, iso102 = !legacy, sound = is
         [table, Object.fromEntries(types.map(type => [type, diskGeometry(table, type)]))])) },
     },
     'budgets': { ...budgets, 'definitionBytes': definitionLimit, 'components': 48, 'declaredFirmwareUses': 16,
-      'effectiveFirmwareUses': 14, 'romBytesPerUse': 512 * 1024, 'fontBytesPerUse': [2048, 8192],
+      'effectiveFirmwareUses': 14, 'romBytesPerUse': 512 * 1024, 'fontBytesPerUse': ogc ? [2048, 4096, 8192] : [2048, 8192],
       'screenshotBytes': screenshotBytes, 'physicalFloppySlots': 4, 'physicalHardDiskSlots': 2,
       'nativeReadinessMs': nativeReadinessMs },
     'operations': operations,
@@ -116,10 +119,11 @@ export function constructionProfile() {
   });
 }
 
-export function checkCapabilities(definition, { iso102 = false, sound = false, optical = false } = {}) {
+export function checkCapabilities(definition, { iso102 = false, sound = false, optical = false, ogc = false } = {}) {
   const admitted = iso102 ? isoCapabilities : capabilities;
   const unavailable = definition['capabilities'].filter(cap =>
-    !admitted.includes(cap) && !(sound && cap === soundCapability) && !(optical && cap === opticalCapability));
+    !admitted.includes(cap) && !(sound && cap === soundCapability) && !(optical && cap === opticalCapability) &&
+    !(ogc && definition['version'] === 2 && ogcCapabilities.includes(cap)));
   const fail = (message, part = undefined) => { throw constructionError('capability', 'capability-unavailable', message, part); };
   if (unavailable.length) fail(`Runtime capabilities not compiled for generic construction: ${unavailable.join(', ')}.`);
   const parts = definition['components'];
@@ -346,7 +350,7 @@ async function prepare(input, signal, ownsBuffers) {
   const request = dataRecord(input, ['definition', 'firmware', 'media']);
   if (!request) throw constructionError('structure', 'invalid_field', 'Invalid construction request envelope.');
   const definition = await verifyDefinition(request['definition'], ownsBuffers ? abi3ConstructionVersions : [1]);
-  checkCapabilities(definition, { iso102: ownsBuffers, sound: ownsBuffers, optical: ownsBuffers });
+  checkCapabilities(definition, { iso102: ownsBuffers, sound: ownsBuffers, optical: ownsBuffers, ogc: ownsBuffers });
   if (signal?.aborted) throw constructionError('device', 'device-readiness', 'Construction was cancelled.');
   const transfer = ownsBuffers ? { seen: new Set(), total: 0 } : undefined;
   const { buffers, checks } = prepareFirmware(definition, request['firmware'], transfer);

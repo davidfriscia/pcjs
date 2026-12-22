@@ -194,10 +194,12 @@ export function profileSchema() {
   const properties = Object.fromEntries(Object.entries(profile).map(([key, value]) => [key, { const: value }]));
   const historical = productionProfile({ iso102: false });
   const keyboard = productionProfile({ sound: false });
+  const previous = productionProfile({ ogc: false });
   return { '$schema': 'https://json-schema.org/draft/2020-12/schema', title: 'PCx86 2.30 ABI 3 capability profile v1',
-    ...obj({ ...properties, capabilities: one(historical.capabilities, keyboard.capabilities, profile.capabilities),
+    ...obj({ ...properties, capabilities: one(historical.capabilities, keyboard.capabilities, previous.capabilities, profile.capabilities),
       parameters: one(productionProfile({ legacy: true }).parameters, historical.parameters,
-        productionProfile({ shortFloppies: false }).parameters, profile.parameters),
+        productionProfile({ shortFloppies: false }).parameters, previous.parameters, profile.parameters),
+      budgets: one(previous.budgets, profile.budgets),
       conditionalOperations: one(historical.conditionalOperations, profile.conditionalOperations), sha256: sha }) };
 }
 

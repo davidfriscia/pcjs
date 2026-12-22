@@ -27,6 +27,11 @@ export function generatedDefinitionSchema() {
             properties.slots = structuredClone(properties.slots);
             properties.slots.items.properties.capacityKiB = { type: 'number', enum: [180, 360, 1200, 1440] };
           }
+          if (properties.type.const === 'video') {
+            properties.model = { ...properties.model, enum: [...properties.model.enum, 'm24-ogc'] };
+            properties.font = structuredClone(properties.font);
+            properties.font.oneOf[0].properties.layout.enum.push('m24-ogc-4k');
+          }
           return { ...branch, properties, required: branch.required.filter(key => key !== 'sourcePath') };
         }) },
       },
