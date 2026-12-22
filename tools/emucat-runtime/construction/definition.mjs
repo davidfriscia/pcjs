@@ -183,7 +183,7 @@ export function diskGeometry(table, type) {
 export const same = (a, b) => a.length === b.length && a.every((n, i) => n === b[i]);
 const dip = text => [...text].reduce((bits, setting, index) => bits | ((setting === '0' ? 1 : 0) << index), 0);
 const ordered = values => values.every((value, index) => index === 0 || value > values[index - 1]);
-const fontAssets = { 'ibm-cga-mda-8k': 8192, 'cga-2k': 2048, 'm24-ogc-4k': 4096 };
+export const fontAssets = { 'ibm-cga-mda-8k': 8192, 'cga-2k': 2048, 'm24-ogc-4k': 4096 };
 const videoRules = {
   'mda': { vram: [4096], apertures: [[0xb0000, 0xb1000]] },
   'cga': { vram: [16384], apertures: [[0xb8000, 0xbc000]] },

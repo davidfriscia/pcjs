@@ -5791,7 +5791,8 @@ export default class Videox86 extends Component {
          * we'll set image smoothing to whatever value was provided for ALL modes -- assuming the browser supports it.
          */
         if (this.sSmoothing) {
-            this.contextScreen[this.sSmoothing] = (this.fSmoothing == null? !!this.nCardFont : this.fSmoothing);
+            this.contextScreen[this.sSmoothing] = this.nCard !== Videox86.CARD.M24_OGC &&
+                (this.fSmoothing == null? !!this.nCardFont : this.fSmoothing);
         }
 
         /**
@@ -7415,7 +7416,7 @@ export default class Videox86 extends Component {
      * Polling uses the programmed totals and the emulated CPU clock, not the canvas update timer.
      *
      * @this {Videox86}
-     * @param {Card} card
+     * @param {Object} card
      * @returns {number}
      */
     getOGCClock(card)
@@ -7427,7 +7428,7 @@ export default class Videox86 extends Component {
 
     /**
      * @this {Videox86}
-     * @param {Card} card
+     * @param {Object} card
      * @returns {number}
      */
     getOGCFrame(card)
@@ -7441,7 +7442,7 @@ export default class Videox86 extends Component {
 
     /**
      * @this {Videox86}
-     * @param {Card} card
+     * @param {Object} card
      * @returns {number}
      */
     getOGCStatus(card)
@@ -9006,13 +9007,16 @@ export default class Videox86 extends Component {
     };
 
     static aOGCPortOutput = {
-        ...Videox86.aCGAPortOutput,
         0x3D0: Videox86.prototype.outCGAIndx,
         0x3D1: Videox86.prototype.outCGAData,
         0x3D2: Videox86.prototype.outCGAIndx,
         0x3D3: Videox86.prototype.outCGAData,
+        0x3D4: Videox86.prototype.outCGAIndx,
+        0x3D5: Videox86.prototype.outCGAData,
         0x3D6: Videox86.prototype.outCGAIndx,
         0x3D7: Videox86.prototype.outCGAData,
+        0x3D8: Videox86.prototype.outCGAMode,
+        0x3D9: Videox86.prototype.outCGAColor,
         0x3DE: Videox86.prototype.outOGCControl
     };
 

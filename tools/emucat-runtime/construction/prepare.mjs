@@ -1,4 +1,4 @@
-import { abi3ConstructionVersions, constructionError, definitionLimit, diskGeometry, engineBaseline, same, sha256Bytes, verifyDefinition } from './definition.mjs';
+import { abi3ConstructionVersions, constructionError, definitionLimit, diskGeometry, engineBaseline, fontAssets, same, sha256Bytes, verifyDefinition } from './definition.mjs';
 
 const capabilities = [
   'pcx86.v2', 'cpu.8086', 'cpu.8088', 'cpu.80188', 'cpu.80286', 'cpu.80386', 'bus.20', 'bus.24', 'bus.32',
@@ -265,8 +265,7 @@ function prepareFirmware(definition, provided, transfer) {
         (use['decoded'] && decoded['sha256'] !== use['decoded']['sha256']))
       assetFailure('Firmware authorization does not match the required use.');
     const part = parts.get(use['consumer']);
-    const length = part['type'] === 'rom' ? part['length'] :
-      part['font']['layout'] === 'cga-2k' ? 2048 : 8192;
+    const length = part['type'] === 'rom' ? part['length'] : fontAssets[part['font']['layout']];
     if (decoded['bytes'] !== length || (total += length) > firmwareBytes)
       assetFailure('Firmware decoded length or aggregate byte budget does not match its use.');
     const buffer = privateBuffer(asset['buffer'], length, 'asset', 'asset-integrity', transfer);

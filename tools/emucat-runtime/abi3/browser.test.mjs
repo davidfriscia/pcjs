@@ -11,6 +11,7 @@ import { runtimeFiles } from './package.mjs';
 import { wire } from './contract.mjs';
 import { matchWire } from './validate.mjs';
 import { rawNvramCodec, rawNvramDigest } from './raw-nvram.mjs';
+import { diagnosticFloppy, nativeMarks } from './m24-diagnostic.mjs';
 import { generatedDiagnosticsRequest, program, rawCanaryRequest, readDiagnosticsFixture, readGuestVariants,
   writeFloppySector } from './guest-test-fixtures.mjs';
 
@@ -235,6 +236,185 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
       return vm;
     };
   }, { runtime, identity });
+
+  const ogcFixtures = process.env.PCJS_ABI3_OGC_FIXTURES;
+  const ogcDos = process.env.PCJS_ABI3_OGC_DOS;
+  if (ogcFixtures && ogcDos) await t.test('M24 OGC with private BIOS, GO380 and real DOS', async () => {
+    const [bios, font, dos] = await Promise.all([
+      readFile(join(ogcFixtures, 'bios-143.bin')), readFile(join(ogcFixtures, 'go380.bin')), readFile(ogcDos),
+    ]);
+    const graph = fixture('ibm-pc-5150');
+    graph.components = graph.components.filter(p =>
+      ['cpu', 'bus', 'chipset', 'ram', 'rom', 'video', 'keyboard', 'fdc'].includes(p.type) &&
+      (p.type !== 'rom' || p.role === 'bios'));
+    Object.assign(part(graph, 'cpu'), { model: 8086, hz: 8_000_000 });
+    Object.assign(part(graph, 'chipset'), { model: 'att6300', monitor: 'color', sw1: '01001000', sw2: '11111001' });
+    Object.assign(part(graph, 'ram'), { length: 640 * 1024, allocation: 'fixed' });
+    Object.assign(part(graph, 'rom'), { address: 0xfc000, length: 16384, aliases: [] });
+    const adapter = part(graph, 'video');
+    Object.assign(adapter, { model: 'm24-ogc', memoryBytes: 32768, screenWidth: 640, screenHeight: 400 });
+    adapter.font.layout = 'm24-ogc-4k';
+    part(graph, 'keyboard').model = 'us83';
+    const fdc = part(graph, 'fdc');
+    fdc.slots = ['A', 'B'].map(id => ({ id, capacityKiB: 360, empty: 'no-medium' }));
+    graph.capabilities = requiredCapabilities(graph.components);
+    const media = { floppies: [floppyMedium(graph), { ...floppyMedium(graph, 'B'), readOnly: false }], hardDisks: [] };
+    const specimen = generatedRequestFor({
+      definition: graph, media,
+      firmware: [[part(graph, 'rom').firmware, part(graph, 'rom').id, 'bios', bios],
+        [adapter.font.firmware, adapter.id, 'video-font', font]].map(([use, consumer, role, data]) =>
+        ({ use, consumer, role, originalSha256: sha(data), decoded: { bytes: data.length, sha256: sha(data) },
+          buffer: Uint8Array.from(data).buffer })),
+    });
+    const verified = await verifyDefinition(specimen.definition);
+    assert.throws(() => checkCapabilities(verified), { code: 'capability-unavailable' });
+    checkCapabilities(verified, { ogc: true });
+    const message = payload(specimen);
+    const scratch = diagnosticFloppy();
+    message.media.floppies[0].data = Array.from(dos);
+    message.media.floppies[1].data = Array.from(scratch);
+    delete message.media.floppies[0].marker;
+    delete message.media.floppies[1].marker;
+    const launch = async input => {
+      const vm = await window.newFrame();
+      await vm.connect();
+      return vm.initialize(input);
+    };
+    const ready = await page.evaluate(launch, message);
+    topology(ready.effective, specimen.definition);
+    assert.deepEqual(ready.effective.displays.map(d => [d.adapter, d.model, d.memoryBytes]), [[3, 'm24-ogc', 32768]]);
+    const frame = page.frames().find(child => child.url().startsWith(`${runtime}/runtime.html`));
+    await frame.evaluate(rows => {
+      const alphabet = new Map();
+      for (let i = 32; i <= 126; i++) alphabet.set(rows.slice(i * 16, (i + 1) * 16).join(','), String.fromCharCode(i));
+      window.readOGCText = () => {
+        const canvas = document.querySelector('#guest canvas');
+        if (!canvas) return '';
+        const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+        const lines = [];
+        for (let row = 0; row < 25; row++) {
+          let line = '';
+          for (let col = 0; col < 80; col++) {
+            const pattern = [];
+            for (let y = 0; y < 16; y++) {
+              let bits = 0;
+              for (let x = 0; x < 8; x++) {
+                const p = ((row * 16 + y) * 640 + col * 8 + x) * 4;
+                bits = (bits << 1) | Number(pixels[p] + pixels[p + 1] + pixels[p + 2] !== 0);
+              }
+              pattern.push(bits);
+            }
+            line += alphabet.get(pattern.join(',')) ?? '?';
+          }
+          lines.push(line.trimEnd());
+        }
+        return lines.join('\n');
+      };
+    }, Array.from(font));
+    const command = (name, value = null) => page.evaluate(([name, value]) => window.vm.command(name, value), [name, value]);
+    const status = () => command('status');
+    const screenText = () => frame.evaluate(() => window.readOGCText());
+    const waitText = async (re, timeout = 40_000) => {
+      try {
+        await frame.waitForFunction(source => new RegExp(source, 'i').test(window.readOGCText()), re, { timeout });
+      } catch (error) {
+        throw new Error(`Guest did not reach ${re}:\n${await screenText()}`, { cause: error });
+      }
+    };
+    const keys = async (...scan) => {
+      for (const make of scan) {
+        await command('scan', [make]);
+        await new Promise(resolve => setTimeout(resolve, 55));
+        await command('scan', [make | 0x80]);
+        await new Promise(resolve => setTimeout(resolve, 95));
+      }
+    };
+    const waitMode = async (mode, width, height) => {
+      const until = Date.now() + 8_000;
+      let actual;
+      do {
+        const reply = await status();
+        actual = reply.displays[0];
+        if (actual.mode === mode && actual.width === width && actual.height === height) return actual;
+        await new Promise(resolve => setTimeout(resolve, 75));
+      } while (Date.now() < until);
+      throw new Error(`Expected ${mode}:${width}×${height}, got ${JSON.stringify(actual)}:\n${await screenText()}`);
+    };
+    const pixels = (x, y, width, height) => frame.evaluate(rect => {
+      const canvas = document.querySelector('#guest canvas');
+      const { data } = canvas.getContext('2d').getImageData(...rect);
+      return Array.from({ length: data.length / 4 }, (_, i) =>
+        +(data[i * 4] + data[i * 4 + 1] + data[i * 4 + 2] > 0));
+    }, [x, y, width, height]);
+    const glyph = (ch, scale) => Array.from(font.subarray(ch * 16, ch * 16 + 16), row =>
+      Array.from({ length: 8 * scale }, (_, x) => (row >> (7 - Math.floor(x / scale))) & 1)).flat();
+    async function guestPixels(shift = 0) {
+      const actual = Uint8Array.from(await pixels(0, 0, 640, 400));
+      const expected = new Uint8Array(actual.length);
+      for (const [y, a, b, last] of nativeMarks) {
+        for (const [start, byte] of [[0, a], [8, b], [632, last]]) {
+          for (let bit = 0; bit < 8; bit++) {
+            const x = start + bit - shift;
+            if (x >= 0) expected[y * 640 + x] = (byte >> (7 - bit)) & 1;
+          }
+        }
+      }
+      assert.notDeepEqual(expected.subarray(0, 640), expected.subarray(640, 1280),
+        'A line-doubled CGA raster cannot satisfy the oracle');
+      assert(actual.every((value, i) => value === expected[i]),
+        `Pixel mismatch at index ${actual.findIndex((value, i) => value !== expected[i])} (shift ${shift}).`);
+    }
+
+    await command('start');
+    await waitText('Enter (the )?(new |current )?date|(?:^|\\n)A:[\\\\/]?>');
+    if (/Enter (the )?(new |current )?date/i.test(await screenText())) await keys(28, 28);
+    await waitText('(?:^|\\n)A:[\\\\/]?>');
+    await keys(0x2f, 0x12, 0x13, 28); // VER
+    await waitText('3\\.30');
+    await keys(0x30);
+    // US83 Shift+semicolon enters the drive separator; dispatch a complete chord.
+    await command('scan', [0x2a]);
+    await keys(0x27);
+    await command('scan', [0xaa]);
+    await keys(28);
+    await waitText('(?:^|\\n)B:[\\\\/]?>');
+    await keys(0x32, 0x03, 0x05, 0x20, 0x17, 0x1e, 0x22, 28); // M24DIAG
+    await frame.waitForFunction(() => window.readOGCText().startsWith('A'), null, { timeout: 8000 });
+    assert.deepEqual(await pixels(0, 0, 8, 16), glyph(0x41, 1));
+    assert.deepEqual(await pixels(24, 0, 8, 16), [...Array(112).fill(0), ...Array(16).fill(1)]);
+    await keys(28);
+    await waitMode(1, 320, 400);
+    assert.deepEqual(await pixels(0, 0, 16, 16), glyph(0x41, 2));
+    await keys(28);
+    await waitMode(4, 320, 200);
+    assert.equal((await pixels(0, 0, 4, 4)).includes(1), true);
+    await keys(28);
+    await waitMode(6, 640, 200);
+    assert.equal((await pixels(0, 0, 8, 4)).includes(1), true);
+    await keys(28);
+    const native = await waitMode(0x40, 640, 400);
+    assert.deepEqual([native.adapter, native.address, native.apertureBytes, native.presentationWidth, native.presentationHeight],
+      [3, 0xb8000, 32768, 640, 400]);
+    await guestPixels();
+    await keys(28);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    await waitMode(0x40, 640, 400);
+    assert(!(await pixels(0, 0, 640, 400)).includes(1));
+    await keys(28);
+    await guestPixels();
+    await keys(28);
+    await guestPixels(16);
+    await keys(28);
+    await waitMode(3, 640, 400);
+    assert.deepEqual(await pixels(0, 0, 8, 16), glyph(0x42, 1));
+    await keys(28);
+    await waitText('M24 OGC DIAGNOSTIC PASS');
+    await command('reset');
+    await waitText('Enter (the )?(new |current )?date|(?:^|\\n)A:[\\\\/]?>');
+    await command('dispose');
+    assert.equal(await frame.locator('#guest canvas').count(), 0);
+  });
+  if (process.env.PCJS_ABI3_OGC_ONLY) return;
 
   if (guestTestDirectory) {
     const child = () => page.frames().find(frame => frame.url().startsWith(`${runtime}/runtime.html`));
