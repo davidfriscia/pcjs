@@ -311,7 +311,7 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
             if (device.nCard !== card || native.cbMemory !== part['memoryBytes'] ||
                 !device.sizeBuffer || blocks.some(block => block.type !== Memoryx86.TYPE.VIDEO))
                 throw failure('bus-initialization', 'Effective native video card, VRAM or aperture differs from the definition.', part);
-            if (card === Videox86.CARD.M24_OGC &&
+            if (model === 'm24-ogc' &&
                 (native.nCard !== card || device.addrBuffer !== 0xb8000 || device.sizeBuffer !== 0x8000 ||
                     new Set(blocks).size !== 8 || device.abFontData?.length !== 4096 ||
                     device.nMonitorType !== ChipSet.MONITOR.COLOR || device.canvasScreen.width !== 640 ||
@@ -341,7 +341,7 @@ async function initializeConstruction(request, ownsBuffers = false, nvram = null
             return nativeStatus();
         case 'start':
             try {
-                const ogc = video.nCard === Videox86.CARD.M24_OGC;
+                const ogc = video.model === 'm24-ogc';
                 operate('start', nvram || ogc ? () => {
                     if (rawNvram || ogc) verifyPowerAndWiring(true);
                     if (rawNvram) verifyRawDevices(true);

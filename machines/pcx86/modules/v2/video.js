@@ -6733,7 +6733,7 @@ export default class Videox86 extends Component {
                 addrScreenWrap = addrBuffer + (addrScreen - addrScreenLimit);
                 cbScreen = 0;
             } else {
-                addrScreenWrap = addrScreenPage;
+                addrScreenWrap = fOGC? addrScreenPage : addrBuffer;
                 cbScreen = addrScreenLimit - addrScreen;
                 cbScreenWrap -= cbScreen;
             }
