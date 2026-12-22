@@ -86,6 +86,8 @@ export function diagnosticCOM() {
     checkByte(address, 0xcd);
     checkByte(address + 1, 0xab);
   }
+  setWord(0x7fff, 0x55ab);
+  checkWord(0x7fff, 0xffab);
   checkByte(0x8000, 0xff);
   text(3);
   text(1);
@@ -94,7 +96,7 @@ export function diagnosticCOM() {
     mode(compatibilityMode);
     modeQuery(compatibilityMode);
     clearGraphics();
-    out(0x3d9, 0x0f);
+    out(0x3d9, compatibilityMode === 4 ? 0x20 : 0x0f);
     setByte(0, 0x80);
     setByte(0x2000, 0x02);
     key();
@@ -121,12 +123,17 @@ export function diagnosticCOM() {
   key();
   out(0x3d8, 0x1e);
   key();
+  segment(0xb800);
+  setByte(0x6000, 0x40);
+  key();
+  setByte(0x6000, 0x18);
   crtc(13, 1);
   key();
 
   mode(3);
   segment(0xb800);
   setWord(0x4000, 0x0f42);
+  crtc(10, 0x20);
   out(0x3de, 8);
   key();
   out(0x3de, 0);
@@ -165,9 +172,31 @@ export function diagnosticFloppy() {
   return disk;
 }
 
+// Bootable original media for observing the same BIOS-driven raster without a DOS installation.
+export function diagnosticBootFloppy() {
+  const image = Buffer.alloc(360 * 1024);
+  const program = [
+    0xfa, 0x31, 0xc0, 0x8e, 0xd0, 0xbc, 0, 0x7c, 0xfb, // SS:SP = 0000:7C00
+    0xb8, 0x40, 0, 0xcd, 0x10,
+    0xb8, 0, 0xb8, 0x8e, 0xc0, 0xfc, 0x31, 0xff, 0x31, 0xc0, 0xb9, 0, 0x40, 0xf3, 0xab,
+  ];
+  nativeMarks.forEach(([, first, next, right], i) => {
+    const bank = (i & 3) * 0x2000;
+    const base = bank + [0, 0x50, 0x1ef0][i >> 2];
+    const end = base + 79;
+    program.push(0x26, 0xc7, 0x06, base & 255, base >> 8, first, next,
+      0x26, 0xc6, 0x06, end & 255, end >> 8, right);
+  });
+  program.push(0xfb, 0xf4, 0xeb, 0xfd);
+  assert(program.length <= 510);
+  image.set(program, 0);
+  image.set([0x55, 0xaa], 510);
+  return image;
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   const [format, destination] = process.argv.slice(2);
-  assert(destination && ['--com', '--floppy'].includes(format),
-    'Usage: node m24-diagnostic.mjs --com|--floppy OUTPUT');
-  await writeFile(destination, format === '--com' ? diagnosticCOM() : diagnosticFloppy(), { flag: 'wx' });
+  const build = { '--com': diagnosticCOM, '--floppy': diagnosticFloppy, '--boot-floppy': diagnosticBootFloppy }[format];
+  assert(destination && build, 'Usage: node m24-diagnostic.mjs --com|--floppy|--boot-floppy OUTPUT');
+  await writeFile(destination, build(), { flag: 'wx' });
 }

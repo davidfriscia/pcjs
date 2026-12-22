@@ -11,7 +11,7 @@ import { runtimeFiles } from './package.mjs';
 import { wire } from './contract.mjs';
 import { matchWire } from './validate.mjs';
 import { rawNvramCodec, rawNvramDigest } from './raw-nvram.mjs';
-import { diagnosticFloppy, nativeMarks } from './m24-diagnostic.mjs';
+import { diagnosticCOM, diagnosticFloppy, nativeMarks } from './m24-diagnostic.mjs';
 import { generatedDiagnosticsRequest, program, rawCanaryRequest, readDiagnosticsFixture, readGuestVariants,
   writeFloppySector } from './guest-test-fixtures.mjs';
 
@@ -280,6 +280,12 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
       await vm.connect();
       return vm.initialize(input);
     };
+    if (!manifest.constructionProfile.capabilities.includes('video.m24-ogc')) {
+      await assert.rejects(page.evaluate(launch, message), /field|construction|capability/i);
+      assert.equal(await page.frames().find(child => child.url().startsWith(`${runtime}/runtime.html`))
+        .locator('#guest canvas').count(), 0);
+      return;
+    }
     const ready = await page.evaluate(launch, message);
     topology(ready.effective, specimen.definition);
     assert.deepEqual(ready.effective.displays.map(d => [d.adapter, d.model, d.memoryBytes]), [[3, 'm24-ogc', 32768]]);
@@ -329,6 +335,19 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
         await new Promise(resolve => setTimeout(resolve, 95));
       }
     };
+    const typeDos = async text => {
+      const scancodes = Object.fromEntries([
+        ...[...'QWERTYUIOP'].map((char, i) => [char, 0x10 + i]),
+        ...[...'ASDFGHJKL'].map((char, i) => [char, 0x1e + i]),
+        ...[...'ZXCVBNM'].map((char, i) => [char, 0x2c + i]),
+        [' ', 0x39], ['.', 0x34], ['2', 0x03], ['4', 0x05],
+      ]);
+      for (const char of text) {
+        assert(scancodes[char], `No guest scan mapping for ${char}`);
+        await keys(scancodes[char]);
+      }
+      await keys(28);
+    };
     const waitMode = async (mode, width, height) => {
       const until = Date.now() + 8_000;
       let actual;
@@ -348,14 +367,15 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
     }, [x, y, width, height]);
     const glyph = (ch, scale) => Array.from(font.subarray(ch * 16, ch * 16 + 16), row =>
       Array.from({ length: 8 * scale }, (_, x) => (row >> (7 - Math.floor(x / scale))) & 1)).flat();
-    async function guestPixels(shift = 0) {
+    async function guestPixels(shift = 0, upperBankChanged = false) {
       const actual = Uint8Array.from(await pixels(0, 0, 640, 400));
       const expected = new Uint8Array(actual.length);
       for (const [y, a, b, last] of nativeMarks) {
-        for (const [start, byte] of [[0, a], [8, b], [632, last]]) {
+        for (const [start, byte] of [[0, y === 3 && upperBankChanged ? 0x40 : a], [8, b], [632, last]]) {
           for (let bit = 0; bit < 8; bit++) {
             const x = start + bit - shift;
             if (x >= 0) expected[y * 640 + x] = (byte >> (7 - bit)) & 1;
+            else if (y >= 4) expected[(y - 4) * 640 + 640 + x] = (byte >> (7 - bit)) & 1;
           }
         }
       }
@@ -366,31 +386,38 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
     }
 
     await command('start');
-    await waitText('Enter (the )?(new |current )?date|(?:^|\\n)A:[\\\\/]?>');
+    const prompt = drive => `(?:^|\\n)${drive}(?::[\\\\/]?)?>`;
+    await waitText(`Enter (the )?(new |current )?date|${prompt('A')}`);
     if (/Enter (the )?(new |current )?date/i.test(await screenText())) await keys(28, 28);
-    await waitText('(?:^|\\n)A:[\\\\/]?>');
-    await keys(0x2f, 0x12, 0x13, 28); // VER
-    await waitText('3\\.30');
+    await waitText(prompt('A'));
+    await typeDos('VER');
+    await waitText(`${prompt('A')}VER`);
     await keys(0x30);
     // US83 Shift+semicolon enters the drive separator; dispatch a complete chord.
     await command('scan', [0x2a]);
     await keys(0x27);
     await command('scan', [0xaa]);
     await keys(28);
-    await waitText('(?:^|\\n)B:[\\\\/]?>');
-    await keys(0x32, 0x03, 0x05, 0x20, 0x17, 0x1e, 0x22, 28); // M24DIAG
+    await waitText(prompt('B'));
+    await typeDos('M24DIAG');
     await frame.waitForFunction(() => window.readOGCText().startsWith('A'), null, { timeout: 8000 });
     assert.deepEqual(await pixels(0, 0, 8, 16), glyph(0x41, 1));
-    assert.deepEqual(await pixels(24, 0, 8, 16), [...Array(112).fill(0), ...Array(16).fill(1)]);
+    assert.deepEqual(await pixels(24, 0, 8, 16), [...Array(96).fill(0), ...Array(32).fill(1)]);
     await keys(28);
     await waitMode(1, 320, 400);
     assert.deepEqual(await pixels(0, 0, 16, 16), glyph(0x41, 2));
     await keys(28);
     await waitMode(4, 320, 200);
-    assert.equal((await pixels(0, 0, 4, 4)).includes(1), true);
+    assert.deepEqual(await pixels(0, 0, 8, 4), [
+      1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1,
+    ]);
     await keys(28);
     await waitMode(6, 640, 200);
-    assert.equal((await pixels(0, 0, 8, 4)).includes(1), true);
+    assert.deepEqual(await pixels(0, 0, 8, 4), [
+      1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0,
+    ]);
     await keys(28);
     const native = await waitMode(0x40, 640, 400);
     assert.deepEqual([native.adapter, native.address, native.apertureBytes, native.presentationWidth, native.presentationHeight],
@@ -403,16 +430,45 @@ test('packaged ABI 3 in a sandboxed, cross-origin Chrome frame', {
     await keys(28);
     await guestPixels();
     await keys(28);
+    await guestPixels(0, true);
+    await keys(28);
     await guestPixels(16);
     await keys(28);
     await waitMode(3, 640, 400);
     assert.deepEqual(await pixels(0, 0, 8, 16), glyph(0x42, 1));
     await keys(28);
     await waitText('M24 OGC DIAGNOSTIC PASS');
+    await typeDos('COPY M24DIAG.COM CHECK.COM');
+    await waitText('1 File\\(s\\) copied');
     await command('reset');
-    await waitText('Enter (the )?(new |current )?date|(?:^|\\n)A:[\\\\/]?>');
-    await command('dispose');
+    await waitText(`Enter (the )?(new |current )?date|${prompt('A')}`);
+    await command('stop');
+    const exports = await page.evaluate(async () => {
+      const result = await window.vm.command('capture');
+      return result.exports.map(row => ({ slot: row.slot, data: Array.from(new Uint8Array(row.bytes)) }));
+    });
+    assert.deepEqual(exports.map(row => row.slot), ['B']);
+    const copy = Buffer.from(exports[0].data);
+    const entry = 5 * 512 + 32;
+    assert.equal(copy.toString('ascii', entry, entry + 11), 'CHECK   COM');
+    const length = copy.readUInt32LE(entry + 28);
+    assert.equal(length, diagnosticCOM().length);
+    let cluster = copy.readUInt16LE(entry + 26);
+    const bytes = [];
+    while (bytes.length < length) {
+      assert(cluster >= 2 && cluster < 0xff8);
+      const start = 12 * 512 + (cluster - 2) * 1024;
+      bytes.push(...copy.subarray(start, start + 1024));
+      const next = copy.readUInt16LE(512 + Math.floor(cluster * 3 / 2));
+      cluster = cluster & 1 ? next >> 4 : next & 0x0fff;
+    }
+    assert.deepEqual(Uint8Array.from(bytes.slice(0, length)), diagnosticCOM());
     assert.equal(await frame.locator('#guest canvas').count(), 0);
+    const restarted = await page.evaluate(launch, message);
+    assert.equal(restarted.effective.displays[0].apertureBytes, 0);
+    await command('start');
+    await waitMode(3, 640, 400);
+    await command('dispose');
   });
   if (process.env.PCJS_ABI3_OGC_ONLY) return;
 
